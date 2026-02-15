@@ -183,12 +183,8 @@
             </tbody>
             </table>
         </div>
-        </div>
-
-
-
-
-  </div>
+    </div>
+    </div>
 </template>
 
 <script setup>
