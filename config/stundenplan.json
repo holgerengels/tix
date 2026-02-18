@@ -1,7 +1,7 @@
 {
     "type": "Stundenplan-Ticket",
     "abbreviation": "STU",
-    "template": "{{category}}",
+    "template": "{{date}} {{lessons}}",
     "fields": [
         {
             "name": "assignee",
@@ -15,19 +15,9 @@
             "required": true
         },
         {
-            "name": "category",
-            "label": "Kategorie",
-            "type": "Select",
-            "required": true,
-            "options": [
-                "Stundenplan",
-                "Vertretungsplan"
-            ]
-        },
-        {
-            "name": "date",
-            "label": "Datum",
-            "type": "Date",
+            "name": "day",
+            "label": "Wochentag",
+            "type": "Weekday",
             "required": false
         },
         {
@@ -35,26 +25,14 @@
             "label": "Stunden",
             "type": "Lessons",
             "required": false
-        },
-        {
-            "name": "agreement",
-            "label": "Betroffene Kolleg*innen sind einverstanden",
-            "type": "Select",
-            "required": true,
-            "options": [
-                "Ja",
-                "Nein",
-                "Niemand betroffen"
-            ]
         }
     ],
     "grid": [
         "title title title title",
         "badges badges badges badges",
         "description description description description",
-        "category category agreement agreement",
         "assignee assignee assignee assignee",
-        "date date lessons lessons"
+        "day day lessons lessons"
     ],
     "workflow": [
         {
