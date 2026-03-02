@@ -27,6 +27,24 @@ function isUrgent(dateInput) {
   return diff < 2;
 }
 
+function convert(ticket) {
+  let text = "";
+  if (ticket.day) text += ticket.day + " ";
+  if (ticket.lessons) {
+    if (ticket.lessons.min == ticket.lessons.max) {
+      text += ticket.lessons.min;
+    } else {
+      text += ticket.lessons.min + ".." + ticket.lessons.max;
+    }
+  }
+  text = text.trim();
+  if (text) {
+    ticket.description = "[" + text + "] " + (ticket.description || "");
+  }
+  ticket.type = "Vertretungsplan-Ticket";
+}
+
 module.exports = {
-  dringend
+  dringend,
+  convert
 };

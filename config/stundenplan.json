@@ -1,12 +1,13 @@
 {
     "type": "Stundenplan-Ticket",
     "abbreviation": "STU",
-    "template": "{{ticket.day}} {{ ticket.lessons ? (ticket.lessons.min == ticket.lessons.max ? ticket.lessons.min : ticket.lessons.min + '..' + ticket.lessons.max) : (ticket.dateFrom + ' ' + ticket.lessonFrom + ' - ' + ticket.dateUntil + ' ' + ticket.lessonUntil) }}",
+    "template": "{{ticket.day}} {{ ticket.lessons ? (ticket.lessons.min == ticket.lessons.max ? ticket.lessons.min : ticket.lessons.min + '..' + ticket.lessons.max) : '' }}",
     "fields": [
         {
             "name": "assignee",
             "groups": [
-                "Stundenplanung"
+                "Stundenplanung",
+                "Vertretungsplanung"
             ],
             "visible": true
         },
@@ -25,52 +26,14 @@
             "label": "Stunden",
             "type": "Lessons",
             "required": "{{ticket.day ? true : false}}"
-        },
-        {
-            "name": "dateFrom",
-            "label": "Datum von",
-            "type": "Date",
-            "required": false,
-            "validation": {
-                "expression": "!ticket.dateFrom || ticket.dateFrom >= format(now, 'yyyy-MM-dd')",
-                "message": "Datum von kann nicht in der Vergangenheit liegen"
-            }
-        },
-        {
-            "name": "lessonFrom",
-            "label": "Stunde von",
-            "type": "Lesson",
-            "required": "{{ticket.dateFrom ? true : false}}",
-            "indicator": "{{ticket.dateUntil > ticket.dateFrom ? 'from' : ''}}"
-        },
-        {
-            "name": "dateUntil",
-            "label": "Datum bis",
-            "type": "Date",
-            "required": false
-        },
-        {
-            "name": "lessonUntil",
-            "label": "Stunde bis",
-            "type": "Lesson",
-            "required": "{{ticket.dateUntil ? true : false}}",
-            "indicator": "{{ticket.dateUntil > ticket.dateFrom ? 'until' : ''}}"
         }
     ],
-    "validations": [
-        {
-            "name": "dateRange",
-            "expression": "!ticket.dateFrom || !ticket.dateUntil || ticket.dateFrom <= ticket.dateUntil",
-            "message": "Datum von kann nicht nach Datum bis liegen"
-        }
-    ],
+    "validations": [],
     "grid": [
         "title title title title",
         "badges badges badges badges",
         "description description description description",
         "day day lessons lessons",
-        "dateFrom dateFrom lessonFrom lessonFrom",
-        "dateUntil dateUntil lessonUntil lessonUntil",
         "assignee assignee assignee assignee"
     ],
     "workflow": [
@@ -85,7 +48,8 @@
                     "groups": [
                         "@assignee",
                         "Schulleitung",
-                        "Stundenplanung"
+                        "Stundenplanung",
+                        "Vertretungsplanung"
                     ],
                     "form": "aufgabe.bearbeiten"
                 },
@@ -93,9 +57,18 @@
                     "name": "ablehnen",
                     "groups": [
                         "Schulleitung",
-                        "Stundenplanung"
+                        "Stundenplanung",
+                        "Vertretungsplanung"
                     ],
                     "script": "ticket.state = 'offen.abgelehnt'"
+                },
+                {
+                    "name": "an Vertretungsplanung",
+                    "groups": [
+                        "Stundenplanung",
+                        "Vertretungsplanung"
+                    ],
+                    "script": "convert(ticket)"
                 }
             ]
         },
@@ -147,7 +120,8 @@
         {
             "name": "edit",
             "groups": [
-                "Stundenplanung"
+                "Stundenplanung",
+                "Vertretungsplanung"
             ]
         },
         {
@@ -155,6 +129,7 @@
             "groups": [
                 "@creator",
                 "Stundenplanung",
+                "Vertretungsplanung",
                 "Schulleitung"
             ]
         },
@@ -162,21 +137,24 @@
             "name": "undo",
             "groups": [
                 "Schulleitung",
-                "Stundenplanung"
+                "Stundenplanung",
+                "Vertretungsplanung"
             ]
         },
         {
             "name": "delete",
             "groups": [
                 "Schulleitung",
-                "Stundenplanung"
+                "Stundenplanung",
+                "Vertretungsplanung"
             ]
         },
         {
             "name": "comment",
             "groups": [
                 "@creator",
-                "Stundenplanung"
+                "Stundenplanung",
+                "Vertretungsplanung"
             ]
         }
     ],
