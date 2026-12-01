@@ -412,4 +412,37 @@ describe('evaluation.js', () => {
             expect(highlight({ _id: 'abc', dateFrom: '2026-11-26' })).toBe(false);
         });
     });
+
+    describe('highlight (Krankmeldung exam)', () => {
+        const krankmeldung = JSON.parse(
+            readFileSync(resolve(__dirname, '../../../config/krankmeldung.json'), 'utf-8')
+        );
+        const fields = krankmeldung.fields.filter(f => f.name === 'exam');
+
+        const setUser = (groups) => localStorage.setItem('user', JSON.stringify({ username: 'test', groups }));
+        const highlight = (ticket) => evaluateFields(fields, ticket)[0].highlight;
+
+        afterEach(() => localStorage.removeItem('user'));
+
+        it('highlights a saved Krankmeldung with exam supervision for Vertretungsplanung', () => {
+            setUser(['Vertretungsplanung']);
+            expect(highlight({ _id: 'abc', exam: true })).toBe(true);
+        });
+
+        it('does not highlight when exam is not checked', () => {
+            setUser(['Vertretungsplanung']);
+            expect(highlight({ _id: 'abc', exam: false })).toBe(false);
+            expect(highlight({ _id: 'abc' })).toBe(false);
+        });
+
+        it('does not highlight while the ticket is being created', () => {
+            setUser(['Vertretungsplanung']);
+            expect(highlight({ exam: true })).toBe(false);
+        });
+
+        it('does not highlight for users outside Vertretungsplanung', () => {
+            setUser(['Lehrkräfte']);
+            expect(highlight({ _id: 'abc', exam: true })).toBe(false);
+        });
+    });
 });

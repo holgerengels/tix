@@ -43,7 +43,8 @@
         {
             "name": "exam",
             "label": "Prüfungsaufsichten betroffen",
-            "type": "Boolean"
+            "type": "Boolean",
+            "highlight": "{{ !!ticket._id && (currentUser().groups || []).includes('Vertretungsplanung') && ticket.exam === true }}"
         },
         {
             "name": "workAssignment",

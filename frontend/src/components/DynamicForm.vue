@@ -259,4 +259,9 @@ const getFieldStyle = (field) => {
     background-color: #ffe5e5;
     box-shadow: 0 0 0 5px rgba(220, 0, 0, 0.45);
 }
+/* Checkboxes: give the framed label row some breathing room */
+.form-field.field-highlight :deep(wa-checkbox::part(base)) {
+    padding: 0.5rem 0.75rem;
+    border-radius: var(--wa-border-radius-m, 6px);
+}
 </style>
