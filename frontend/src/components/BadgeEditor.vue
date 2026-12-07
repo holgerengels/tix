@@ -1,5 +1,7 @@
 <script setup>
 import { computed } from 'vue';
+import { useWorkflowStore } from '../stores/workflow';
+import { getAvailableBadges, getBadgeVariant } from '../utils/badges';
 
 const props = defineProps({
   modelValue: {
@@ -13,16 +15,15 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['update:modelValue']);
+const workflow = useWorkflowStore();
 
-const availableBadges = [
-  { label: 'dringend', color: 'red' },
-  { label: 'langfristig', color: 'blue' },
-  { label: 'wichtig', color: 'red' },
-  { label: 'unwichtig', color: 'blue' },
-  { label: 'eskaliert', color: 'red' },
-  { label: 'obsolet', color: 'green' },
-  { label: 'wartet', color: 'green' }
-];
+const availableBadges = computed(() => {
+  const list = getAvailableBadges(workflow.config);
+  for (const label of (props.modelValue || [])) {
+    if (label && !list.some(b => b.label === label)) list.push({ label, color: 'gray' });
+  }
+  return list;
+});
 
 const toggleBadge = (badgeLabel) => {
   if (props.disabled) return;
@@ -38,14 +39,7 @@ const toggleBadge = (badgeLabel) => {
 
 const isSelected = (badgeLabel) => props.modelValue.includes(badgeLabel);
 
-const getVariant = (color) => {
-  switch (color) {
-    case 'red': return 'danger';
-    case 'blue': return 'brand';
-    case 'green': return 'success';
-    default: return 'neutral';
-  }
-};
+const getVariant = (badgeLabel) => getBadgeVariant(badgeLabel, workflow.config);
 </script>
 
 <template>
@@ -56,7 +50,7 @@ const getVariant = (color) => {
       @click="toggleBadge(badge.label)"
       :class="{ 'cursor-pointer': !disabled, 'pointer-events-none': disabled }"
       pill
-      :variant="getVariant(badge.color)"
+      :variant="getVariant(badge.label)"
       :appearance="isSelected(badge.label) ? 'filled-outlined' : 'outlined'"
     >
       {{ badge.label }}

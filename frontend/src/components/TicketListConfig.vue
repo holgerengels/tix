@@ -141,6 +141,7 @@ import { useRoute, useRouter } from 'vue-router';
 import axios from 'axios';
 import { useWorkflowStore } from '../stores/workflow';
 import { useViewsStore } from '../stores/views';
+import { getAvailableBadges, getBadgeVariant as resolveBadgeVariant } from '../utils/badges';
 import { format, subDays, subMonths } from 'date-fns';
 import { prompt, confirm } from '../composables/useToast';
 import draggable from 'vuedraggable';
@@ -219,28 +220,9 @@ const availableStatuses = computed(() => {
     return Array.from(states);
 });
 
-const availableBadges = [
-  'dringend', 'wichtig', 'eskaliert', 
-  'langfristig', 'unwichtig', 
-  'obsolet', 'wartet'
-];
+const availableBadges = computed(() => getAvailableBadges(config.value).map(b => b.label));
 
-const getBadgeVariant = (badge) => {
-    switch (badge) {
-        case 'dringend':
-        case 'wichtig':
-        case 'eskaliert':
-            return 'danger';
-        case 'langfristig':
-        case 'unwichtig':
-            return 'brand';
-        case 'obsolet':
-        case 'wartet':
-            return 'success';
-        default:
-            return 'neutral';
-    }
-};
+const getBadgeVariant = (badge) => resolveBadgeVariant(badge, config.value);
 
 const emitUpdate = () => {
     emit('update', {
