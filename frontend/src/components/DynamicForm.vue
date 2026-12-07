@@ -1,7 +1,7 @@
 <template>
   <div class="dynamic-form">
     <div class="dynamic-form-grid" :style="gridStyle">
-      <div v-for="field in orderedFields" :key="field.name" class="form-field" :class="{ 'field-highlight': field.highlight === true }" :style="getFieldStyle(field)">
+      <div v-for="field in orderedFields" :key="field.name" class="form-field" :class="field.highlight ? `field-highlight field-highlight--${field.highlight}` : ''" :style="getFieldStyle(field)">
           <FormField 
               v-if="field.visible !== false"
               :field="field"
@@ -248,16 +248,34 @@ const getFieldStyle = (field) => {
     margin-bottom: 0;
 }
 
-/* Field flagged via the "highlight" property (e.g. "{{ticket.a != ticket.b}}") */
+/* Field flagged via the "highlight" rule object ({ danger?, warning?, info?, success? }) */
 .form-field.field-highlight {
-    --wa-form-control-border-color: #d00000;
-    --wa-form-control-border-width: 4px;
-    --wa-form-control-background-color: #ffe5e5;
+    --highlight-border: var(--wa-color-danger-50, #d00000);
+    --highlight-bg: var(--wa-color-danger-95, #ffe5e5);
+    --highlight-ring: rgba(220, 0, 0, 0.3);
+    --wa-form-control-border-color: var(--highlight-border);
+    --wa-form-control-border-width: 2px;
+    --wa-form-control-background-color: var(--highlight-bg);
+}
+.form-field.field-highlight--warning {
+    --highlight-border: var(--wa-color-warning-50, #d97706);
+    --highlight-bg: var(--wa-color-warning-95, #fef3c7);
+    --highlight-ring: rgba(217, 119, 6, 0.3);
+}
+.form-field.field-highlight--info {
+    --highlight-border: var(--wa-color-brand-50, #2563eb);
+    --highlight-bg: var(--wa-color-brand-95, #dbeafe);
+    --highlight-ring: rgba(37, 99, 235, 0.25);
+}
+.form-field.field-highlight--success {
+    --highlight-border: var(--wa-color-success-50, #16a34a);
+    --highlight-bg: var(--wa-color-success-95, #dcfce7);
+    --highlight-ring: rgba(22, 163, 74, 0.25);
 }
 .form-field.field-highlight :deep(::part(base)) {
-    border: 4px solid #d00000;
-    background-color: #ffe5e5;
-    box-shadow: 0 0 0 5px rgba(220, 0, 0, 0.45);
+    border: 2px solid var(--highlight-border);
+    background-color: var(--highlight-bg);
+    box-shadow: 0 0 0 3px var(--highlight-ring);
 }
 /* Checkboxes: give the framed label row some breathing room */
 .form-field.field-highlight :deep(wa-checkbox::part(base)) {

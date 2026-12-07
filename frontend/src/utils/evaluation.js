@@ -176,6 +176,16 @@ export function evaluateTemplate(templateStr, ticketData) {
     });
 }
 
+const HIGHLIGHT_LEVELS = ['danger', 'warning', 'info', 'success'];
+
+function evaluateHighlight(config, ticketData) {
+    if (!config || typeof config !== 'object' || Array.isArray(config)) return null;
+    return HIGHLIGHT_LEVELS.find(level => {
+        const rule = config[level];
+        return rule === true || (typeof rule === 'string' && rule.includes('{{') && !!evaluateTemplate(rule, ticketData));
+    }) || null;
+}
+
 export function evaluateFields(fields, ticketData) {
     if (!fields) return [];
 
@@ -185,10 +195,14 @@ export function evaluateFields(fields, ticketData) {
         // Evaluate all string properties of the field (except 'default' and 'computed', which are evaluated by computeFills)
         for (const [key, value] of Object.entries(evaluatedField)) {
             if (key === 'default' || key === 'computed') continue;
+            if (key === 'highlight') {
+                evaluatedField.highlight = evaluateHighlight(value, ticketData);
+                continue;
+            }
             if (typeof value === 'string' && value.includes('{{')) {
                 let val = evaluateTemplate(value, ticketData);
                 // Coerce boolean properties to handle undefined properly (e.g., v-if="undefined !== false" shows field)
-                if (['visible', 'readonly', 'required', 'optional', 'fixedLength', 'fixedOrder', 'highlight'].includes(key)) {
+                if (['visible', 'readonly', 'required', 'optional', 'fixedLength', 'fixedOrder'].includes(key)) {
                     val = !!val;
                 }
                 evaluatedField[key] = val;

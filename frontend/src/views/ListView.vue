@@ -123,6 +123,7 @@ import InlineActionPopover from '../components/InlineActionPopover.vue';
 import DuplicateTicketDialog from '../components/DuplicateTicketDialog.vue';
 import { toast, confirm, prompt } from '../composables/useToast';
 import { useTicketAccess, getReopenRoute } from '../composables/useTicketAccess';
+import { getBadgeColorClass as resolveBadgeColorClass, getBadgeVariant as resolveBadgeVariant } from '../utils/badges';
 
 const ui = useUiStore();
 const workflow = useWorkflowStore();
@@ -302,39 +303,9 @@ const fetchTickets = async () => {
     }, 300);
 };
 
-const getBadgeColorClass = (badge) => {
-    switch (badge) {
-        case 'dringend':
-        case 'wichtig':
-        case 'eskaliert':
-            return 'badge-red';
-        case 'langfristig':
-        case 'unwichtig':
-            return 'badge-blue';
-        case 'obsolet':
-        case 'wartet':
-            return 'badge-green';
-        default:
-            return 'badge-gray';
-    }
-};
+const getBadgeColorClass = (badge) => resolveBadgeColorClass(badge, config.value);
 
-const getBadgeVariant = (badge) => {
-    switch (badge) {
-        case 'dringend':
-        case 'wichtig':
-        case 'eskaliert':
-            return 'danger';
-        case 'langfristig':
-        case 'unwichtig':
-            return 'brand';
-        case 'obsolet':
-        case 'wartet':
-            return 'success';
-        default:
-            return 'neutral';
-    }
-};
+const getBadgeVariant = (badge) => resolveBadgeVariant(badge, config.value);
 
 const formatDate = (dateStr) => format(new Date(dateStr), 'dd.MM.yyyy HH:mm');
 
@@ -621,6 +592,12 @@ watch(searchTerm, () => {
     background-color: #fee2e2;
     color: #991b1b;
     border-color: #fecaca;
+}
+
+.badge-yellow {
+    background-color: #fef3c7;
+    color: #92400e;
+    border-color: #fde68a;
 }
 
 .badge-blue {

@@ -3,6 +3,16 @@
     "typeVerbose": "Abwesenheit (Krankmeldung)",
     "abbreviation": "KRM",
     "template": "{{ticket.dateFrom}} - {{ticket.dateUntil}}",
+    "badges": [
+        {
+            "label": "mehrtägig",
+            "color": "yellow"
+        },
+        {
+            "label": "prüfungsrelevant",
+            "color": "red"
+        }
+    ],
     "fields": [
         {
             "name": "title",
@@ -28,7 +38,9 @@
             "label": "Datum bis",
             "type": "Date",
             "required": true,
-            "highlight": "{{ !!ticket._id && (currentUser().groups || []).includes('Vertretungsplanung') && !!ticket.dateFrom && !!ticket.dateUntil && ticket.dateFrom !== ticket.dateUntil }}"
+            "highlight": {
+                "warning": "{{ !!ticket.id && !!ticket.dateFrom && !!ticket.dateUntil && ticket.dateFrom !== ticket.dateUntil }}"
+            }
         },
         {
             "name": "who",
@@ -44,7 +56,9 @@
             "name": "exam",
             "label": "Prüfungsaufsichten betroffen",
             "type": "Boolean",
-            "highlight": "{{ !!ticket._id && (currentUser().groups || []).includes('Vertretungsplanung') && ticket.exam === true }}"
+            "highlight": {
+                "danger": "{{ !!ticket.id && ticket.exam === true }}"
+            }
         },
         {
             "name": "workAssignment",
@@ -142,6 +156,15 @@
                 "offen.inArbeit"
             ],
             "script": "dringend(ticket)"
+        },
+        {
+            "name": "markieren",
+            "states": [
+                "offen.neu",
+                "offen.inArbeit"
+            ],
+            "onChange": "insync",
+            "script": "markieren(ticket)"
         }
     ],
     "forms": [

@@ -268,4 +268,27 @@ describe('DynamicForm.vue', () => {
         expect(wrapper.find('.error-messages').exists()).toBe(false);
         expect(wrapper.vm.validate()).toBe(true);
     });
+
+    it('should apply semantic highlight CSS classes from highlight rule objects', () => {
+        const fields = [
+            { name: 'dateUntil', visible: true, highlight: { warning: '{{ ticket.multi === true }}' } },
+            { name: 'exam', visible: true, highlight: { danger: '{{ ticket.exam === true }}' } },
+            { name: 'plain', visible: true }
+        ];
+        const modelValue = { multi: true, exam: true };
+
+        const wrapper = mount(DynamicForm, {
+            props: { fields, modelValue, grid: [] },
+            global: {
+                stubs: { 'FormField': FormFieldStub }
+            }
+        });
+
+        const rendered = wrapper.findAll('.form-field');
+        expect(rendered[0].classes()).toContain('field-highlight');
+        expect(rendered[0].classes()).toContain('field-highlight--warning');
+        expect(rendered[1].classes()).toContain('field-highlight');
+        expect(rendered[1].classes()).toContain('field-highlight--danger');
+        expect(rendered[2].classes()).not.toContain('field-highlight');
+    });
 });
