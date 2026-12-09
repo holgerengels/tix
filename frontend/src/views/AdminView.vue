@@ -377,10 +377,8 @@ onMounted(async () => {
         return;
     }
 
-    // Load users if needed
-    if (Object.keys(usersStore.users).length === 0) {
-        usersStore.fetchUsers();
-    }
+    // Preload users if not already cached
+    usersStore.fetchUsersByGroup([], false);
 
     await workflow.fetchConfig();
     // fetchTickets will be triggered by TicketListConfig component emitting @fetch
