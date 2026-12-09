@@ -131,17 +131,7 @@
             ]
         }
     ],
-    "bots": [
-        {
-            "name": "dringend",
-            "states": [
-                "offen.neu",
-                "offen.genehmigt",
-                "offen.inArbeit"
-            ],
-            "script": "dringend(ticket)"
-        }
-    ],
+    "bots": [],
     "forms": [
         {
             "name": "krankmeldung.bearbeiten",
