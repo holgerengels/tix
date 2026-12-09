@@ -1,4 +1,6 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { readFileSync } from 'fs';
+import { resolve } from 'path';
 import { reactive } from 'vue';
 import {
     evaluateFields,
@@ -371,6 +373,82 @@ describe('evaluation.js', () => {
             expect(fnA()).toBe('A');
             expect(fnB()).toBe('B');
             expect(getEvaluatorCacheSize()).toBe(2);
+        });
+    });
+
+    describe('highlight rule object', () => {
+        it('evaluates priority order danger > warning > info > success', () => {
+            const fields = [{
+                name: 'due',
+                highlight: {
+                    danger: '{{ ticket.days <= 1 }}',
+                    warning: '{{ ticket.days <= 2 }}',
+                    info: '{{ ticket.days <= 5 }}',
+                    success: '{{ ticket.days > 5 }}'
+                }
+            }];
+            expect(evaluateFields(fields, { days: 0 })[0].highlight).toBe('danger');
+            expect(evaluateFields(fields, { days: 2 })[0].highlight).toBe('warning');
+            expect(evaluateFields(fields, { days: 4 })[0].highlight).toBe('info');
+            expect(evaluateFields(fields, { days: 10 })[0].highlight).toBe('success');
+        });
+
+        it('returns null when no highlight rule matches', () => {
+            const fields = [{
+                name: 'due',
+                highlight: {
+                    danger: '{{ ticket.urgent === true }}',
+                    warning: '{{ ticket.soon === true }}'
+                }
+            }];
+            expect(evaluateFields(fields, { urgent: false, soon: false })[0].highlight).toBe(null);
+        });
+    });
+
+    describe('highlight (Krankmeldung dateUntil)', () => {
+        const krankmeldung = JSON.parse(
+            readFileSync(resolve(__dirname, '../../../config/krankmeldung.json'), 'utf-8')
+        );
+        const fields = krankmeldung.fields.filter(f => f.name === 'dateUntil');
+
+        const highlight = (ticket) => evaluateFields(fields, ticket)[0].highlight;
+
+        it('highlights a saved multi-day Krankmeldung as warning (including ActionView without _id)', () => {
+            expect(highlight({ id: 'KRM-1', dateFrom: '2026-11-26', dateUntil: '2026-11-28' })).toBe('warning');
+        });
+
+        it('does not highlight single-day Krankmeldungen', () => {
+            expect(highlight({ id: 'KRM-1', dateFrom: '2026-11-26', dateUntil: '2026-11-26' })).toBe(null);
+        });
+
+        it('does not highlight while the ticket is being created', () => {
+            expect(highlight({ dateFrom: '2026-11-26', dateUntil: '2026-11-28' })).toBe(null);
+        });
+
+        it('does not highlight when a date is missing', () => {
+            expect(highlight({ id: 'KRM-1', dateFrom: '2026-11-26' })).toBe(null);
+        });
+    });
+
+    describe('highlight (Krankmeldung exam)', () => {
+        const krankmeldung = JSON.parse(
+            readFileSync(resolve(__dirname, '../../../config/krankmeldung.json'), 'utf-8')
+        );
+        const fields = krankmeldung.fields.filter(f => f.name === 'exam');
+
+        const highlight = (ticket) => evaluateFields(fields, ticket)[0].highlight;
+
+        it('highlights a saved Krankmeldung with exam supervision as danger', () => {
+            expect(highlight({ id: 'KRM-1', exam: true })).toBe('danger');
+        });
+
+        it('does not highlight when exam is not checked', () => {
+            expect(highlight({ id: 'KRM-1', exam: false })).toBe(null);
+            expect(highlight({ id: 'KRM-1' })).toBe(null);
+        });
+
+        it('does not highlight while the ticket is being created', () => {
+            expect(highlight({ exam: true })).toBe(null);
         });
     });
 });

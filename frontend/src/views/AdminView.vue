@@ -98,6 +98,7 @@ import TicketListConfig from '../components/TicketListConfig.vue';
 import { toast, confirm } from '../composables/useToast';
 import { useTicketAccess } from '../composables/useTicketAccess';
 import { getCachedFunction } from '../utils/evaluation';
+import { getBadgeColorClass as resolveBadgeColorClass } from '../utils/badges';
 
 const ui = useUiStore();
 const workflow = useWorkflowStore();
@@ -275,22 +276,7 @@ const deleteSelected = async () => {
     }
 };
 
-const getBadgeColorClass = (badge) => {
-    switch (badge) {
-        case 'dringend':
-        case 'wichtig':
-        case 'eskaliert':
-            return 'badge-red';
-        case 'langfristig':
-        case 'unwichtig':
-            return 'badge-blue';
-        case 'obsolet':
-        case 'wartet':
-            return 'badge-green';
-        default:
-            return 'badge-gray';
-    }
-};
+const getBadgeColorClass = (badge) => resolveBadgeColorClass(badge, config.value);
 
 const formatDate = (dateStr) => format(new Date(dateStr), 'dd.MM.yyyy HH:mm');
 
@@ -529,6 +515,12 @@ onMounted(async () => {
     background-color: #fee2e2;
     color: #991b1b;
     border-color: #fecaca;
+}
+
+.badge-yellow {
+    background-color: #fef3c7;
+    color: #92400e;
+    border-color: #fde68a;
 }
 
 .badge-blue {
