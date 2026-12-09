@@ -3,6 +3,16 @@
     "typeVerbose": "Abwesenheit (Krankmeldung)",
     "abbreviation": "KRM",
     "template": "{{ticket.dateFrom}} - {{ticket.dateUntil}}",
+    "badges": [
+        {
+            "label": "mehrtägig",
+            "color": "yellow"
+        },
+        {
+            "label": "prüfungsrelevant",
+            "color": "red"
+        }
+    ],
     "fields": [
         {
             "name": "title",
@@ -27,7 +37,10 @@
             "name": "dateUntil",
             "label": "Datum bis",
             "type": "Date",
-            "required": true
+            "required": true,
+            "highlight": {
+                "warning": "{{ !!ticket.id && !!ticket.dateFrom && !!ticket.dateUntil && ticket.dateFrom !== ticket.dateUntil }}"
+            }
         },
         {
             "name": "who",
@@ -42,7 +55,10 @@
         {
             "name": "exam",
             "label": "Prüfungsaufsichten betroffen",
-            "type": "Boolean"
+            "type": "Boolean",
+            "highlight": {
+                "danger": "{{ !!ticket.id && ticket.exam === true }}"
+            }
         },
         {
             "name": "workAssignment",
@@ -131,7 +147,17 @@
             ]
         }
     ],
-    "bots": [],
+    "bots": [
+        {
+            "name": "markieren",
+            "states": [
+                "offen.neu",
+                "offen.inArbeit"
+            ],
+            "onChange": "insync",
+            "script": "markieren(ticket)"
+        }
+    ],
     "forms": [
         {
             "name": "krankmeldung.bearbeiten",

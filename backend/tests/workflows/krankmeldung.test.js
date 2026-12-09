@@ -100,7 +100,7 @@ describe('Workflow: Krankmeldung', () => {
             expect(res.status).toBe(201);
             if (i === 0) {
                 t1 = res.body;
-                expect(t1.badges || []).toContain('dringend');
+                expect(t1.badges || []).not.toContain('dringend');
             }
             if (i === 1) {
                 t2 = res.body;
@@ -209,5 +209,42 @@ describe('Workflow: Krankmeldung', () => {
             });
 
         expect(successEdit.status).toBe(200);
+    });
+
+    it('should set and clear mehrtägig and prüfungsrelevant badges via markieren bot', async () => {
+        const day1 = format(addDays(new Date(), 5), 'yyyy-MM-dd');
+        const day2 = format(addDays(new Date(), 7), 'yyyy-MM-dd');
+
+        // 1. Multi-day + exam -> both badges set
+        const multiRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({
+                ...ticketPayload,
+                dateFrom: day1,
+                dateUntil: day2,
+                exam: true
+            });
+        expect(multiRes.status).toBe(201);
+        expect(multiRes.body.badges).toContain('mehrtägig');
+        expect(multiRes.body.badges).toContain('prüfungsrelevant');
+
+        // 2. Update to single-day & exam: false -> both badges removed
+        const updateRes = await request(app)
+            .post(`/api/tickets/${multiRes.body._id}/action`)
+            .set('Authorization', `Bearer ${tokens.vertretungsplaner}`)
+            .send({
+                actionName: 'bearbeiten',
+                formButtonName: 'in Arbeit',
+                formData: {
+                    dateFrom: day1,
+                    dateUntil: day1,
+                    exam: false,
+                    badges: multiRes.body.badges
+                }
+            });
+        expect(updateRes.status).toBe(200);
+        expect(updateRes.body.badges).not.toContain('mehrtägig');
+        expect(updateRes.body.badges).not.toContain('prüfungsrelevant');
     });
 });
