@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   test:
-    name: Backend & Frontend Tests (Node 22)
+    name: Backend & Frontend Tests (Node 24)
     runs-on: ubuntu-latest
     services:
       mongo:
@@ -39,10 +39,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           cache-dependency-path: |
             backend/package-lock.json
