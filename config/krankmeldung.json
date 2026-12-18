@@ -149,15 +149,6 @@
     ],
     "bots": [
         {
-            "name": "dringend",
-            "states": [
-                "offen.neu",
-                "offen.genehmigt",
-                "offen.inArbeit"
-            ],
-            "script": "dringend(ticket)"
-        },
-        {
             "name": "markieren",
             "states": [
                 "offen.neu",

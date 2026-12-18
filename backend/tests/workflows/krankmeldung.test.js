@@ -100,7 +100,7 @@ describe('Workflow: Krankmeldung', () => {
             expect(res.status).toBe(201);
             if (i === 0) {
                 t1 = res.body;
-                expect(t1.badges || []).toContain('dringend');
+                expect(t1.badges || []).not.toContain('dringend');
             }
             if (i === 1) {
                 t2 = res.body;
