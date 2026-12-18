@@ -31,6 +31,11 @@ const decodeDN = (dn) => {
 // Load Settings
 console.log(`[Auth] Settings loaded. DevMode: ${settings.devmode}`);
 
+// Allow mock users in explicit devmode, or in tests when config/settings.json (LDAP config) is absent
+const isMockAuthMode = () => Boolean(
+    settings.devmode || (process.env.NODE_ENV === 'test' && (!settings.server || !settings.server.ldap))
+);
+
 const MOCK_USERS = [
     { username: 'admin', password: 'password', groups: ['Administration'], displayName: 'Holger Engels', employeeId: 'h.engels' },
     { username: 'lehrer1', password: 'password', groups: ['Lehrkräfte'], displayName: 'Max Mustermann', employeeId: 'm.mustermann' },
@@ -95,8 +100,8 @@ const login = async (username, password, isPwa) => {
     username = username.toLowerCase();
     console.log(`[Auth] Attempting login for user: ${username} (PWA: ${!!isPwa})`);
 
-    // 1. DevMode / Mock Check (in tests without LDAP config, allow mock login even if config/settings.json is absent)
-    if (settings.devmode || (process.env.NODE_ENV === 'test' && (!settings.server || !settings.server.ldap))) {
+    // 1. DevMode / Mock Check
+    if (isMockAuthMode()) {
         const user = MOCK_USERS.find(u => u.username === username && u.password === password);
         if (user) {
             console.log(`[Auth] Mock login successful for ${username}`);
@@ -550,8 +555,8 @@ const getUsers = async (filterGroups = [], forceFetch = false) => {
         console.error('[Auth] Error fetching users from MongoDB:', err.message);
     }
 
-    // 3. In DevMode, merge with MOCK_USERS to ensure they are always visible
-    if (settings.devmode) {
+    // 3. In DevMode / test mock mode, merge with MOCK_USERS to ensure they are always visible
+    if (isMockAuthMode()) {
         MOCK_USERS.forEach(mockUser => {
             const existing = users.find(u => u.username === mockUser.username);
             if (existing) {
@@ -594,7 +599,7 @@ const getUser = async (username) => {
         const mongoUser = await User.findOne({ username });
         if (mongoUser) {
             let displayName = mongoUser.displayName || mongoUser.username;
-            if (settings.devmode && displayName === mongoUser.username) {
+            if (isMockAuthMode() && displayName === mongoUser.username) {
                 const mockUser = MOCK_USERS.find(u => u.username === username);
                 if (mockUser) displayName = mockUser.displayName;
             }
