@@ -8,13 +8,13 @@ let tokens;
 
 beforeAll(async () => {
     if (mongoose.connection.readyState !== 1) {
-        await new Promise(resolve => mongoose.connection.once('connected', resolve));
+        await mongoose.connection.asPromise();
     }
     await new Promise(resolve => setTimeout(resolve, 500));
 
     tokens = getTokens();
     loadBots();
-});
+}, 15000);
 
 beforeEach(async () => {
     await clearDatabase();
