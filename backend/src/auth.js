@@ -95,8 +95,8 @@ const login = async (username, password, isPwa) => {
     username = username.toLowerCase();
     console.log(`[Auth] Attempting login for user: ${username} (PWA: ${!!isPwa})`);
 
-    // 1. DevMode / Mock Check
-    if (settings.devmode) {
+    // 1. DevMode / Mock Check (in tests without LDAP config, allow mock login even if config/settings.json is absent)
+    if (settings.devmode || (process.env.NODE_ENV === 'test' && (!settings.server || !settings.server.ldap))) {
         const user = MOCK_USERS.find(u => u.username === username && u.password === password);
         if (user) {
             console.log(`[Auth] Mock login successful for ${username}`);
