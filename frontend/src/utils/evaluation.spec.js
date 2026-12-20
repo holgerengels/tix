@@ -412,6 +412,10 @@ describe('evaluation.js', () => {
         const fields = krankmeldung.fields.filter(f => f.name === 'dateUntil');
 
         const highlight = (ticket) => evaluateFields(fields, ticket)[0].highlight;
+        const asUser = (groups) => localStorage.setItem('user', JSON.stringify({ username: 'u', groups }));
+        beforeEach(() => asUser(['Vertretungsplanung', 'Lehrkräfte']));
+        afterEach(() => localStorage.removeItem('user'));
+
 
         it('highlights a saved multi-day Krankmeldung as warning (including ActionView without _id)', () => {
             expect(highlight({ id: 'KRM-1', dateFrom: '2026-11-26', dateUntil: '2026-11-28' })).toBe('warning');
@@ -428,6 +432,15 @@ describe('evaluation.js', () => {
         it('does not highlight when a date is missing', () => {
             expect(highlight({ id: 'KRM-1', dateFrom: '2026-11-26' })).toBe(null);
         });
+
+        it('does not highlight for users outside Vertretungsplanung', () => {
+            asUser(['Schulleitung', 'Lehrkräfte']);
+            expect(highlight({ id: 'KRM-1', dateFrom: '2026-11-26', dateUntil: '2026-11-28' })).toBe(null);
+            asUser(undefined);
+            expect(highlight({ id: 'KRM-1', dateFrom: '2026-11-26', dateUntil: '2026-11-28' })).toBe(null);
+            localStorage.removeItem('user');
+            expect(highlight({ id: 'KRM-1', dateFrom: '2026-11-26', dateUntil: '2026-11-28' })).toBe(null);
+        });
     });
 
     describe('highlight (Krankmeldung exam)', () => {
@@ -437,6 +450,10 @@ describe('evaluation.js', () => {
         const fields = krankmeldung.fields.filter(f => f.name === 'exam');
 
         const highlight = (ticket) => evaluateFields(fields, ticket)[0].highlight;
+        const asUser = (groups) => localStorage.setItem('user', JSON.stringify({ username: 'u', groups }));
+        beforeEach(() => asUser(['Vertretungsplanung', 'Lehrkräfte']));
+        afterEach(() => localStorage.removeItem('user'));
+
 
         it('highlights a saved Krankmeldung with exam supervision as danger', () => {
             expect(highlight({ id: 'KRM-1', exam: true })).toBe('danger');
@@ -449,6 +466,11 @@ describe('evaluation.js', () => {
 
         it('does not highlight while the ticket is being created', () => {
             expect(highlight({ exam: true })).toBe(null);
+        });
+
+        it('does not highlight for users outside Vertretungsplanung', () => {
+            asUser(['Lehrkräfte']);
+            expect(highlight({ id: 'KRM-1', exam: true })).toBe(null);
         });
     });
 });
