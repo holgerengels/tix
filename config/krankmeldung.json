@@ -39,7 +39,7 @@
             "type": "Date",
             "required": true,
             "highlight": {
-                "warning": "{{ !!ticket.id && !!ticket.dateFrom && !!ticket.dateUntil && ticket.dateFrom !== ticket.dateUntil }}"
+                "warning": "{{ !!ticket.id && (currentUser().groups || []).includes('Vertretungsplanung') && !!ticket.dateFrom && !!ticket.dateUntil && ticket.dateFrom !== ticket.dateUntil }}"
             }
         },
         {
@@ -57,7 +57,7 @@
             "label": "Prüfungsaufsichten betroffen",
             "type": "Boolean",
             "highlight": {
-                "danger": "{{ !!ticket.id && ticket.exam === true }}"
+                "danger": "{{ !!ticket.id && (currentUser().groups || []).includes('Vertretungsplanung') && ticket.exam === true }}"
             }
         },
         {
