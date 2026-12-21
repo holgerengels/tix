@@ -1183,6 +1183,7 @@ describe('Security and Authorization', () => {
         // H5-Ergänzung: Multi-day AUV assigns slUsers[0] when assignee is not in Schulleitung,
         // and preserves an assignee who IS in Schulleitung on reassignment
         const User = require('../src/models/user');
+        const authMod = require('../src/auth');
         await User.create({
             username: 'stellvertreter',
             displayName: 'Stellv. Schulleitung',
@@ -1190,40 +1191,48 @@ describe('Security and Authorization', () => {
             lastSeenInLdap: new Date()
         });
 
-        const day1 = new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10);
-        const day2 = new Date(Date.now() + 12 * 86400000).toISOString().slice(0, 10);
-        const auvRes = await request(app)
-            .post('/api/tickets')
-            .set('Authorization', `Bearer ${tokens.lehrer1}`)
-            .send({
-                type: 'Außerunterrichtliche Veranstaltung',
-                title: 'Studienfahrt Berlin',
-                dateFrom: day1,
-                lessonFrom: 1,
-                dateUntil: day2,
-                lessonUntil: 6,
-                location: 'Berlin',
-                estimatedCosts: '5000 €',
-                estimatedCostsPerStudent: '250 €',
-                students: 'KS1 (20 SuS)',
-                colleaguesAgree: true,
-                acrossDepartments: true,
-                assignee: 'abteilungsleiter'
-            });
-        expect(auvRes.status).toBe(201);
-        const authMod = require('../src/auth');
-        const slUsers = await authMod.getUsers(['Schulleitung']);
-        const otherSl = slUsers.find(u => u.username !== auvRes.body.assignee)?.username || 'stellvertreter';
+        try {
+            const day1 = new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10);
+            const day2 = new Date(Date.now() + 12 * 86400000).toISOString().slice(0, 10);
+            const auvRes = await request(app)
+                .post('/api/tickets')
+                .set('Authorization', `Bearer ${tokens.lehrer1}`)
+                .send({
+                    type: 'Außerunterrichtliche Veranstaltung',
+                    title: 'Studienfahrt Berlin',
+                    dateFrom: day1,
+                    lessonFrom: 1,
+                    dateUntil: day2,
+                    lessonUntil: 6,
+                    location: 'Berlin',
+                    estimatedCosts: '5000 €',
+                    estimatedCostsPerStudent: '250 €',
+                    students: 'KS1 (20 SuS)',
+                    colleaguesAgree: true,
+                    acrossDepartments: true,
+                    assignee: 'abteilungsleiter'
+                });
+            expect(auvRes.status).toBe(201);
+            const slUsers = await authMod.getUsers(['Schulleitung']);
+            const initialSlAssignee = auvRes.body.assignee;
+            expect(slUsers.some(u => u.username === initialSlAssignee)).toBe(true);
+            const otherSl = slUsers.find(u => u.username !== initialSlAssignee)?.username;
+            expect(otherSl).toBeTruthy();
 
-        const reassignRes = await request(app)
-            .post(`/api/tickets/${auvRes.body._id}/action`)
-            .set('Authorization', `Bearer ${tokens.schulleiter}`)
-            .send({
-                actionName: 'zuweisen',
-                formData: { assignee: otherSl }
-            });
-        expect(reassignRes.status).toBe(200);
-        expect(reassignRes.body.assignee).toBe(otherSl);
+            // In offen.neu, 'zuweisen' is restricted to '@assignee'
+            const currentAssigneeToken = authMod.extendAccessToken(initialSlAssignee, ['Schulleitung', 'Lehrkräfte']).token;
+            const reassignRes = await request(app)
+                .post(`/api/tickets/${auvRes.body._id}/action`)
+                .set('Authorization', `Bearer ${currentAssigneeToken}`)
+                .send({
+                    actionName: 'zuweisen',
+                    formData: { assignee: otherSl }
+                });
+            expect(reassignRes.status).toBe(200);
+            expect(reassignRes.body.assignee).toBe(otherSl);
+        } finally {
+            await User.deleteOne({ username: 'stellvertreter' });
+        }
 
         // M20: Cyclic parentTicket references must terminate without infinite recursion
         const cycA = await Ticket.create({
