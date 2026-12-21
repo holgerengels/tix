@@ -9,27 +9,27 @@
         "test": "jest --detectOpenHandles --forceExit --runInBand"
     },
     "dependencies": {
-        "axios": "^1.13.2",
+        "axios": "^1.22.0",
         "axios-cookiejar-support": "^6.0.5",
         "body-parser": "^1.20.2",
-        "cors": "^2.8.5",
-        "date-fns": "^4.1.0",
+        "cors": "^2.8.6",
+        "date-fns": "^4.4.0",
         "dotenv": "^16.4.5",
         "express": "^4.19.2",
         "jsonwebtoken": "^9.0.2",
         "ldapjs": "^3.0.7",
         "mongoose": "^8.3.1",
-        "node-cron": "^4.2.1",
+        "node-cron": "^4.6.0",
         "nodemailer": "^8.0.0",
-        "otpauth": "^9.5.0",
-        "tough-cookie": "^6.0.0",
+        "otpauth": "^9.6.0",
+        "tough-cookie": "^6.1.1",
         "web-push": "^3.6.7",
         "webuntis": "^2.2.1",
         "xml2js": "^0.6.2"
     },
     "devDependencies": {
-        "jest": "^30.2.0",
-        "nodemon": "^3.1.0",
-        "supertest": "^7.2.2"
+        "jest": "^30.5.2",
+        "nodemon": "^3.1.14",
+        "supertest": "^7.3.2"
     }
 }
