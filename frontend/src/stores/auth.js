@@ -1,4 +1,6 @@
 import { defineStore } from 'pinia'
+import { useRequestQueueStore } from './requestQueue'
+import { unsubscribePush } from '../utils/pushResubscribe'
 
 export const useAuthStore = defineStore('auth', {
     state: () => ({
@@ -26,6 +28,16 @@ export const useAuthStore = defineStore('auth', {
         },
 
         logout() {
+            const oldToken = this.token;
+            // N5: Clear any queued failed requests so a subsequent user cannot replay them
+            try {
+                useRequestQueueStore().clear();
+            } catch (_) {
+                // Ignore if Pinia context is unavailable
+            }
+            // N4: Remove push subscription from backend and browser on shared devices
+            unsubscribePush(oldToken);
+
             this.token = null;
             this.refreshToken = null;
             this.user = {};

@@ -1,0 +1,17 @@
+.git
+.github
+**/node_modules
+**/coverage
+**/test_output*.txt
+*.log
+npm-debug.log*
+.env*
+frontend/dist
+backend/public
+backend/tests
+config/settings.json
+config/vapid.json
+config/jwt.json
+deploy/config/settings.json
+deploy/config/vapid.json
+deploy/config/jwt.json

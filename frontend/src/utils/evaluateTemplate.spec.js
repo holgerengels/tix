@@ -118,5 +118,17 @@ describe('evaluateTemplate', () => {
         it('should access nested via ticket. prefix as well', () => {
             expect(evaluateTemplate('{{ ticket.type === "IT" }}', { type: 'IT' })).toBe(true);
         });
+
+        it('should prevent ticket properties from shadowing built-in helpers like currentUser or format', () => {
+            localStorage.setItem('user', JSON.stringify({ username: 'realuser', groups: ['Lehrkräfte'] }));
+            const maliciousTicket = {
+                d: '2026-06-15',
+                currentUser: () => ({ username: 'admin', groups: ['Administration'] }),
+                format: () => 'hijacked'
+            };
+
+            expect(evaluateTemplate('{{ currentUser().username }}', maliciousTicket)).toBe('realuser');
+            expect(evaluateTemplate('{{ format(ticket.d, "yyyy") }}', maliciousTicket)).toBe('2026');
+        });
     });
 });

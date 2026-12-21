@@ -13,7 +13,7 @@ const mongoose = require('mongoose');
 const crypto = require('crypto');
 const vm = require('vm');
 const { runBotsForTicket } = require('./bots');
-const { evaluateTemplate, computeSummary, sanitizeSingleLine, sanitizeTicketInput, filterWritableFields } = require('./validation');
+const { evaluateTemplate, computeSummary, sanitizeSingleLine, sanitizeTicketInput, filterWritableFields, getBackendDisplayName, seedUserDisplayName } = require('./validation');
 const { createRateLimiter } = require('./utils/rateLimit');
 
 const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -907,19 +907,10 @@ router.post('/tickets', verifyToken, async (req, res) => {
             validatedParentId = parent.id;
         }
 
-        const sanitizedInput = sanitizeTicketInput(req.body, wf);
-        const createEvalContext = {
-            ...sanitizedInput,
-            id: undefined,
-            state: undefined,
-            type,
-            creator: req.user.username
-        };
-        const body = filterWritableFields(sanitizedInput, wf, {
-            ticketContext: createEvalContext,
+        const body = filterWritableFields(req.body, wf, {
+            ticketContext: { ...req.body, id: undefined, state: undefined, type, creator: req.user.username },
             user: req.user
         });
-        PROTECTED_CREATE_FIELDS.forEach(f => delete body[f]);
         if (reopenAction) REOPEN_EXCLUDED_FIELDS.forEach(f => delete body[f]);
 
         // Validation
@@ -936,6 +927,22 @@ router.post('/tickets', verifyToken, async (req, res) => {
             const attachmentsAllowed = await verifyAttachmentOwnership(body.attachments, existingAttachments, req.user);
             if (!attachmentsAllowed) {
                 return res.status(403).json({ message: 'Not authorized to attach one or more specified files' });
+            }
+        }
+
+        // N7: Recompute hidden `computed` fields (e.g. Krankmeldung/Mahnverfahren title) server-side
+        const effectiveCreator = reopenAction ? predecessor.creator : req.user.username;
+        const hiddenComputed = (wf.fields || []).filter(f => f?.visible === false && typeof f.computed === 'string' && f.computed.includes('{{'));
+        if (hiddenComputed.length > 0) {
+            if (getBackendDisplayName(effectiveCreator) === effectiveCreator) {
+                const allUsers = await require('./auth').getUsers().catch(() => []);
+                const doc = allUsers.find(u => (u.username || '').toLowerCase() === String(effectiveCreator).toLowerCase());
+                if (doc?.displayName) seedUserDisplayName(effectiveCreator, doc.displayName);
+            }
+            const computedCtx = { ...body, type, creator: effectiveCreator };
+            for (const cf of hiddenComputed) {
+                const derived = evaluateTemplate(cf.computed, computedCtx, req.user);
+                if (typeof derived === 'string' && derived.trim()) body[cf.name] = sanitizeSingleLine(derived);
             }
         }
 
@@ -1219,31 +1226,18 @@ router.post('/tickets/:id/action', verifyToken, async (req, res) => {
         }
 
         if (formData && typeof formData === 'object' && !Array.isArray(formData)) {
-            const sanitizedFormData = sanitizeTicketInput(formData, wf, formDef?.fields || null);
             let writableFormData = {};
 
             if (action.form || actionName === 'editieren') {
                 const baseObj = ticket.toObject();
-                const evalContext = {
-                    ...baseObj,
-                    ...Object.fromEntries(
-                        Object.entries(sanitizedFormData).filter(([k]) => !PROTECTED_ACTION_FIELDS.has(k))
-                    ),
-                    id: baseObj.id,
-                    type: baseObj.type,
-                    state: baseObj.state,
-                    creator: baseObj.creator
-                };
-                writableFormData = filterWritableFields(sanitizedFormData, wf, {
+                writableFormData = filterWritableFields(formData, wf, {
                     formFields: formDef?.fields || null,
-                    ticketContext: evalContext,
+                    ticketContext: { ...baseObj, ...formData, id: baseObj.id, type: baseObj.type, state: baseObj.state, creator: baseObj.creator },
                     user: req.user,
                     forceAllVisible: actionName === 'editieren'
                 });
-            } else if (action.inline === 'assign') {
-                if (Object.prototype.hasOwnProperty.call(sanitizedFormData, 'assignee')) {
-                    writableFormData = { assignee: sanitizedFormData.assignee };
-                }
+            } else if (action.inline === 'assign' && Object.prototype.hasOwnProperty.call(formData, 'assignee')) {
+                writableFormData = { assignee: sanitizeSingleLine(formData.assignee) };
             }
 
             if (Object.prototype.hasOwnProperty.call(writableFormData, 'attachments')) {
@@ -1257,12 +1251,12 @@ router.post('/tickets/:id/action', verifyToken, async (req, res) => {
                 }
             }
 
-            Object.keys(writableFormData)
-                .filter(key => !PROTECTED_ACTION_FIELDS.has(key))
-                .forEach(key => {
-                    ticket.set(key, writableFormData[key]);
+            for (const [key, val] of Object.entries(writableFormData)) {
+                if (!PROTECTED_ACTION_FIELDS.has(key)) {
+                    ticket.set(key, val);
                     ticket.markModified(key);
-                });
+                }
+            }
         }
 
         // Execute Script
@@ -1350,6 +1344,9 @@ router.post('/tickets/:id/action', verifyToken, async (req, res) => {
 
 router.delete('/tickets/:id', verifyToken, async (req, res) => {
     try {
+        if (!mongoose.isValidObjectId(req.params.id)) {
+            return res.status(404).json({ message: 'Ticket not found' });
+        }
         const ticket = await Ticket.findById(req.params.id);
         if (!ticket) return res.status(404).json({ message: 'Ticket not found' });
 
@@ -1357,13 +1354,20 @@ router.delete('/tickets/:id', verifyToken, async (req, res) => {
             return res.status(403).json({ message: 'Not authorized to delete' });
         }
 
+        const ticketAttachments = ticket.get('attachments');
         await Ticket.findByIdAndDelete(req.params.id);
         await Comment.deleteMany({ ticket: req.params.id });
         await Log.deleteMany({ ticket: req.params.id });
 
+        // M3: Remove GridFS attachment files that are no longer referenced by any ticket
+        const { deleteUnreferencedAttachmentFiles } = require('./attachments');
+        if (typeof deleteUnreferencedAttachmentFiles === 'function') {
+            await deleteUnreferencedAttachmentFiles(ticketAttachments);
+        }
+
         res.json({ message: 'Ticket deleted' });
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        res.status(500).json({ message: 'Internal Server Error' });
     }
 });
 
@@ -1673,6 +1677,9 @@ router.get('/tickets/:id/logs', verifyToken, async (req, res) => {
         const workflowEngine = require('./workflow');
 
         // 1. Fetch Ticket
+        if (!mongoose.isValidObjectId(ticketId)) {
+            return res.status(404).json({ message: 'Ticket not found' });
+        }
         const ticket = await Ticket.findById(ticketId);
         if (!ticket) return res.status(404).json({ message: 'Ticket not found' });
 
@@ -1936,6 +1943,9 @@ router.post('/settings/subscriptions', verifyToken, async (req, res) => {
 // Delete a subscription
 router.delete('/settings/subscriptions/:id', verifyToken, async (req, res) => {
     try {
+        if (!mongoose.isValidObjectId(req.params.id)) {
+            return res.status(404).json({ message: 'Subscription not found' });
+        }
         const subscription = await Subscription.findById(req.params.id);
         if (!subscription) {
             return res.status(404).json({ message: 'Subscription not found' });
@@ -2027,6 +2037,25 @@ router.post('/push/subscribe', verifyToken, async (req, res) => {
         res.status(201).json({ message: 'Subscription saved' });
     } catch (error) {
         console.error('[API] Error saving push subscription:', error);
+        res.status(500).json({ message: 'Internal Server Error' });
+    }
+});
+
+// N4: Remove push subscription on logout so shared devices do not deliver notifications to previous user
+router.post('/push/unsubscribe', verifyToken, async (req, res) => {
+    try {
+        const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint.trim() : '';
+        if (!endpoint) {
+            return res.status(400).json({ message: 'Push endpoint is required' });
+        }
+        const PushSubscription = require('./models/pushSubscription');
+        await PushSubscription.deleteMany({
+            userId: req.user.username,
+            'subscription.endpoint': endpoint
+        });
+        res.status(200).json({ message: 'Subscription removed' });
+    } catch (error) {
+        console.error('[API] Error removing push subscription:', error);
         res.status(500).json({ message: 'Internal Server Error' });
     }
 });

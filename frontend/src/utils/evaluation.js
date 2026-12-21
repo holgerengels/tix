@@ -136,8 +136,8 @@ const createSafeEvaluator = (expr, ticketData, action = null) => {
     };
 
     const funcBody = `
-        with(helpers) {
-            with(ticket) {
+        with(ticket) {
+            with(helpers) {
                 return ${expr};
             }
         }

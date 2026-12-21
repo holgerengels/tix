@@ -136,34 +136,83 @@ async function getCalendars(allowedRooms = null, ownerEmail = null) {
     }
 }
 
+const BERLIN_FMT = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Europe/Berlin',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+});
+
+const escapeIcsText = (str) => String(str ?? '')
+    .replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r\n|\r|\n/g, '\\n');
+
+const sanitizeIcsQuotedParam = (str) => String(str ?? '').replace(/["\r\n\0]/g, ' ').replace(/\s+/g, ' ').trim();
+const sanitizeIcsToken = (str) => String(str ?? '').replace(/[\r\n\0;:"\s]/g, '');
+
+const addDaysToCompactDate = (yyyymmdd, days) =>
+    new Date(Date.UTC(+yyyymmdd.slice(0, 4), +yyyymmdd.slice(4, 6) - 1, +yyyymmdd.slice(6, 8) + days))
+        .toISOString().slice(0, 10).replace(/-/g, '');
+
+function addIcsDuration(rawStart, durationStr) {
+    const m = rawStart && durationStr && String(durationStr).trim().match(/^([+-])?P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/i);
+    if (!m) return null;
+    const sign = m[1] === '-' ? -1 : 1;
+    const days = (+m[3] || 0) + (+m[2] || 0) * 7;
+    const h = +m[4] || 0, mi = +m[5] || 0, s = +m[6] || 0;
+    if (rawStart.length === 8 && !h && !mi && !s) return addDaysToCompactDate(rawStart, sign * Math.max(days, 1));
+    const baseMs = Date.UTC(+rawStart.slice(0, 4), +rawStart.slice(4, 6) - 1, +rawStart.slice(6, 8), +rawStart.slice(9, 11) || 0, +rawStart.slice(11, 13) || 0, +rawStart.slice(13, 15) || 0);
+    return new Date(baseMs + sign * (((days * 24 + h) * 60 + mi) * 60 + s) * 1000)
+        .toISOString().replace(/[-:]/g, '').slice(0, 15) + (rawStart.endsWith('Z') ? 'Z' : '');
+}
+
 /**
- * Parses raw iCalendar (.ics) string data to extract VEVENT blocks.
- * Returns an array of events: { uid, start, end, description }
+ * Parses raw iCalendar (.ics) string data to extract VEVENT blocks (unfolding, DURATION, and default DTEND).
  */
 function parseIcs(icsData) {
-    const lines = icsData.split(/\r?\n/);
+    const lines = String(icsData || '').replace(/\r?\n[ \t]/g, '').split(/\r?\n/);
     const events = [];
-    let currentEvent = null;
+    let current = null;
 
     for (const line of lines) {
         if (line.startsWith('BEGIN:VEVENT')) {
-            currentEvent = {};
+            current = {};
         } else if (line.startsWith('END:VEVENT')) {
-            if (currentEvent) events.push(currentEvent);
-            currentEvent = null;
-        } else if (currentEvent) {
-            // Very naive ICS parsing for essential properties
-            if (line.startsWith('UID:')) currentEvent.uid = line.substring(4);
-            else if (line.startsWith('DTSTART:')) currentEvent.start = line.substring(8);
-            else if (line.startsWith('DTSTART;TZID=')) currentEvent.start = line.split(':')[1];
-            else if (line.startsWith('DTSTART;VALUE=DATE:')) currentEvent.start = line.substring(19);
-            else if (line.startsWith('DTEND:')) currentEvent.end = line.substring(6);
-            else if (line.startsWith('DTEND;TZID=')) currentEvent.end = line.split(':')[1];
-            else if (line.startsWith('DTEND;VALUE=DATE:')) currentEvent.end = line.substring(17);
-            else if (line.startsWith('DESCRIPTION:')) currentEvent.description = line.substring(12);
+            if (current) {
+                if (current.start && !current.end) {
+                    current.end = addIcsDuration(current.start, current.duration)
+                        || (current.start.length === 8 ? addDaysToCompactDate(current.start, 1) : current.start);
+                }
+                events.push(current);
+            }
+            current = null;
+        } else if (current) {
+            const idx = line.indexOf(':');
+            if (idx === -1) continue;
+            const name = line.slice(0, idx).split(';')[0].toUpperCase();
+            const val = line.slice(idx + 1).trim();
+            if (name === 'UID') current.uid = val;
+            else if (name === 'DTSTART') current.start = val;
+            else if (name === 'DTEND') current.end = val;
+            else if (name === 'DURATION') current.duration = val;
+            else if (name === 'DESCRIPTION') current.description = val;
         }
     }
     return events;
+}
+
+function parseBerlinLocal(icsString, isEnd = false) {
+    if (icsString.length === 8) {
+        const adj = isEnd ? addDaysToCompactDate(icsString, -1) : icsString;
+        return { dateStr: `${adj.slice(0, 4)}-${adj.slice(4, 6)}-${adj.slice(6, 8)}`, timeStr: isEnd ? '2359' : '0000' };
+    }
+    if (icsString.endsWith('Z')) {
+        const d = new Date(`${icsString.slice(0, 4)}-${icsString.slice(4, 6)}-${icsString.slice(6, 8)}T${icsString.slice(9, 11)}:${icsString.slice(11, 13)}:${icsString.slice(13, 15)}Z`);
+        const formatted = BERLIN_FMT.format(d); // "YYYY-MM-DD HH:mm"
+        return { dateStr: formatted.slice(0, 10), timeStr: formatted.slice(11, 13) + formatted.slice(14, 16) };
+    }
+    return {
+        dateStr: `${icsString.slice(0, 4)}-${icsString.slice(4, 6)}-${icsString.slice(6, 8)}`,
+        timeStr: icsString.slice(9, 13)
+    };
 }
 
 /**
@@ -188,7 +237,9 @@ async function fetchCalendarEvents(calendarHref, targetDateStr, ownerEmail = nul
         <c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
             <d:prop>
                 <d:getetag />
-                <c:calendar-data />
+                <c:calendar-data>
+                    <c:expand start="${startOfDay}" end="${endOfDay}"/>
+                </c:calendar-data>
             </d:prop>
             <c:filter>
                 <c:comp-filter name="VCALENDAR">
@@ -251,74 +302,14 @@ async function fetchCalendarEvents(calendarHref, targetDateStr, ownerEmail = nul
                         const rawEnd = evt.end;
 
                         if (rawStart && rawEnd) {
-                            // Convert back to local time components depending on format
-                            function parseBerlinLocal(icsString, isEnd = false) {
-                                // Full-day event format: YYYYMMDD (length 8)
-                                if (icsString.length === 8) {
-                                    // For full day events, CalDAV DTEND is usually exclusive (the next day).
-                                    let dateStr = icsString.substring(0, 4) + '-' + icsString.substring(4, 6) + '-' + icsString.substring(6, 8);
-                                    let timeStr = isEnd ? '2359' : '0000';
-
-                                    if (isEnd) {
-                                        // If it's an end date for a full day event, we actually want to block up until 23:59 of the PREVIOUS day.
-                                        const d = new Date(`${dateStr}T12:00:00Z`);
-                                        d.setDate(d.getDate() - 1);
-                                        const y = d.getUTCFullYear();
-                                        const m = String(d.getUTCMonth() + 1).padStart(2, '0');
-                                        const dd = String(d.getUTCDate()).padStart(2, '0');
-                                        dateStr = `${y}-${m}-${dd}`;
-                                    }
-                                    return { dateStr, timeStr };
-                                }
-
-                                // Standard Time format: YYYYMMDDTHHMMSSZ or YYYYMMDDTHHMMSS
-                                if (icsString.endsWith('Z')) {
-                                    const yyyy = icsString.substring(0, 4);
-                                    const mm = icsString.substring(4, 6);
-                                    const dd = icsString.substring(6, 8);
-                                    const hh = icsString.substring(9, 11);
-                                    const min = icsString.substring(11, 13);
-                                    const ss = icsString.substring(13, 15);
-                                    const d = new Date(`${yyyy}-${mm}-${dd}T${hh}:${min}:${ss}Z`);
-
-                                    const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Berlin', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(d);
-                                    let outY, outM, outD, outH, outMin;
-                                    for (const p of parts) {
-                                        if (p.type === 'year') outY = p.value;
-                                        if (p.type === 'month') outM = p.value.padStart(2, '0');
-                                        if (p.type === 'day') outD = p.value.padStart(2, '0');
-                                        if (p.type === 'hour') {
-                                            const h = p.value === '24' ? '00' : p.value;
-                                            outH = h.padStart(2, '0');
-                                        }
-                                        if (p.type === 'minute') outMin = p.value.padStart(2, '0');
-                                    }
-                                    return { dateStr: `${outY}-${outM}-${outD}`, timeStr: `${outH}${outMin}` };
-                                } else {
-                                    // Floating time (already local)
-                                    return {
-                                        dateStr: icsString.substring(0, 4) + '-' + icsString.substring(4, 6) + '-' + icsString.substring(6, 8),
-                                        timeStr: icsString.substring(9, 13)
-                                    };
-                                }
-                            }
-
                             const parsedStart = parseBerlinLocal(rawStart, false);
                             const parsedEnd = parseBerlinLocal(rawEnd, true);
+                            const effectiveStart = parsedStart.dateStr < targetDateStr ? '0000' : parsedStart.timeStr;
+                            const effectiveEnd = parsedEnd.dateStr > targetDateStr ? '2359' : parsedEnd.timeStr;
 
-                            console.log(`[CalDAV Debug] Event parsing - Raw Start: ${rawStart}, Parsed Start Date: ${parsedStart.dateStr}, Target Date: ${targetDateStr}`);
-
-                            // Only include if the event overlaps or is on the targetDateStr
-                            // Full day events might span multiple days.
-                            // In this simple iteration, we block it if either the start or end falls on the target date.
-                            // Real overlap logic for multi-day events would require expanding dates, but UI only shows one day.
-                            if (parsedStart.dateStr === targetDateStr || parsedEnd.dateStr === targetDateStr) {
-                                console.log(`[CalDAV Debug] Match successful! Adding event from ${parsedStart.timeStr} to ${parsedEnd.timeStr}`);
-                                // If it started on a previous day and continued to today, it blocks from 00:00
-                                const effectiveStart = (parsedStart.dateStr < targetDateStr) ? '0000' : parsedStart.timeStr;
-                                // If it ends on a future day, it blocks until 23:59
-                                const effectiveEnd = (parsedEnd.dateStr > targetDateStr) ? '2359' : parsedEnd.timeStr;
-
+                            // Multi-day/single-day overlap, excluding DATE-TIME events ending right at 00:00 of targetDateStr
+                            const endedPrevMidnight = parsedStart.dateStr < targetDateStr && parsedEnd.dateStr === targetDateStr && effectiveEnd === '0000' && rawEnd.length > 8;
+                            if (parsedStart.dateStr <= targetDateStr && parsedEnd.dateStr >= targetDateStr && !endedPrevMidnight) {
                                 events.push({
                                     start: effectiveStart.padStart(4, '0'),
                                     end: effectiveEnd.padStart(4, '0'),
@@ -438,59 +429,50 @@ async function getAllAvailability(dateStr, allowedRooms = null, ownerEmail = nul
  * @param {string} ownerEmail - Owner's calendar email path (defaults to service account).
  */
 async function addEvent(calendarName, ticketId, dateStr, startHHMM, endHHMM, description, attendees = [], ownerEmail = null) {
+    // M1: Strictly validate date and time formats before building ICS properties
+    if (typeof dateStr !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+        throw new Error(`Ungültiges Datumsformat für Kalendereintrag: ${dateStr}`);
+    }
+    const cleanStart = String(startHHMM ?? '').trim().replace(':', '').padStart(4, '0');
+    const cleanEnd = String(endHHMM ?? '').trim().replace(':', '').padStart(4, '0');
+    if (!/^([01]\d|2[0-3])[0-5]\d$/.test(cleanStart) || !/^([01]\d|2[0-3])[0-5]\d$/.test(cleanEnd)) {
+        throw new Error(`Ungültiges Zeitformat für Kalendereintrag: ${startHHMM} - ${endHHMM}`);
+    }
+
     const calendars = await getCalendars(null, ownerEmail);
     const calendar = findMatchingCalendar(calendars, calendarName);
     if (!calendar) throw new Error(`Calendar '${calendarName}' not found among: ${calendars.map(c => c.name).join(', ')}`);
 
     const client = getClient(ownerEmail);
-    const targetDate = parseISO(dateStr);
+    const compactDate = dateStr.replace(/-/g, '');
+    const dtStamp = new Date().toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
+    const safeTicketId = sanitizeIcsToken(ticketId);
+    const uid = `TIX-${safeTicketId}`;
+    const safeOrganizer = ownerEmail ? sanitizeIcsToken(ownerEmail) : '';
 
-    // Parse local dates directly without relying on Docker Node UTC Date
-    const yyyy = dateStr.substring(0, 4);
-    const mm = dateStr.substring(5, 7);
-    const dd = dateStr.substring(8, 10);
+    const attendeeLines = (Array.isArray(attendees) ? attendees : []).map(att => {
+        const safeEmail = att?.email ? sanitizeIcsToken(att.email) : '';
+        if (!safeEmail) return null;
+        const safeCn = att.cn ? sanitizeIcsQuotedParam(att.cn) : '';
+        return `ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE${safeCn ? `;CN="${safeCn}"` : ''}:mailto:${safeEmail}`;
+    });
 
-    // Clean HHMM strings to exactly 4 chars
-    const cleanStart = startHHMM.toString().replace(':', '').padStart(4, '0');
-    const cleanEnd = endHHMM.toString().replace(':', '').padStart(4, '0');
-
-    // Generate TZID specific timestamp properties
-    const dtStartProp = `DTSTART;TZID=Europe/Berlin:${yyyy}${mm}${dd}T${cleanStart}00`;
-    const dtEndProp = `DTEND;TZID=Europe/Berlin:${yyyy}${mm}${dd}T${cleanEnd}00`;
-
-    // Format for ICS (UTC, Z suffix)
-    const formatIcsDate = (date) => date.toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
-    const dtStamp = formatIcsDate(new Date());
-
-    const uid = `TIX-${ticketId}`;
-
-    let organizerLine = '';
-    if (ownerEmail) {
-        organizerLine = `ORGANIZER:mailto:${ownerEmail}`;
-    }
-
-    let attendeeLines = '';
-    if (Array.isArray(attendees) && attendees.length > 0) {
-        attendeeLines = attendees.map(att => {
-            const cnPart = att.cn ? `;CN="${att.cn}"` : '';
-            return `ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE${cnPart}:mailto:${att.email}`;
-        }).join('\n');
-    }
-
-    const icsContent = `BEGIN:VCALENDAR
-VERSION:2.0
-PRODID:-//Tix Ticket System//DE
-BEGIN:VEVENT
-UID:${uid}
-DTSTAMP:${dtStamp}
-${dtStartProp}
-${dtEndProp}
-SUMMARY:${description}
-DESCRIPTION:Tix Reservierung (Ticket ID: ${ticketId})
-${organizerLine ? organizerLine : ''}
-${attendeeLines ? attendeeLines : ''}
-END:VEVENT
-END:VCALENDAR`.replace(/\n+/g, '\n');
+    const icsContent = [
+        'BEGIN:VCALENDAR',
+        'VERSION:2.0',
+        'PRODID:-//Tix Ticket System//DE',
+        'BEGIN:VEVENT',
+        `UID:${uid}`,
+        `DTSTAMP:${dtStamp}`,
+        `DTSTART;TZID=Europe/Berlin:${compactDate}T${cleanStart}00`,
+        `DTEND;TZID=Europe/Berlin:${compactDate}T${cleanEnd}00`,
+        `SUMMARY:${escapeIcsText(description)}`,
+        `DESCRIPTION:${escapeIcsText(`Tix Reservierung (Ticket ID: ${safeTicketId})`)}`,
+        safeOrganizer ? `ORGANIZER:mailto:${safeOrganizer}` : null,
+        ...attendeeLines,
+        'END:VEVENT',
+        'END:VCALENDAR'
+    ].filter(Boolean).join('\r\n') + '\r\n';
 
     const eventUrl = `${calendar.href}${uid}.ics`;
     const absoluteEventUrl = new URL(eventUrl, client.defaults.baseURL).href;
@@ -725,8 +707,11 @@ async function checkRoomAvailability(roomName, dateStr, startHHMM, endHHMM, excl
             state: { $nin: ['geschlossen.storniert', 'offen.storniert', 'geschlossen.abgelehnt'] }
         };
         if (excludeTicketId) {
-            query._id = { $ne: excludeTicketId };
+            const mongoose = require('mongoose');
             query.id = { $ne: excludeTicketId };
+            if (mongoose.isValidObjectId(excludeTicketId)) {
+                query._id = { $ne: excludeTicketId };
+            }
         }
         const overlappingTickets = await Ticket.find(query);
         for (const t of overlappingTickets) {
@@ -749,9 +734,13 @@ async function checkRoomAvailability(roomName, dateStr, startHHMM, endHHMM, excl
 module.exports = {
     getCalendars,
     getAllAvailability,
+    fetchCalendarEvents,
     addEvent,
     deleteEvent,
     deleteEventByTicketId,
     getEventAttendees,
-    checkRoomAvailability
+    checkRoomAvailability,
+    parseIcs,
+    escapeIcsText,
+    sanitizeIcsQuotedParam
 };

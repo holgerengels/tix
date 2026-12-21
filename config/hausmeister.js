@@ -30,7 +30,7 @@ async function raum_erkennung(ticket) {
       const conf = JSON.parse(fs.readFileSync(__dirname + '/hausmeister.json'));
       const roomOpts = conf.fields.find(f => f.name === 'location').options;
       const found = roomOpts.find(r => r.includes(match) || match.includes(r));
-      if (found) ticket.location = found;
+      if (found) (typeof ticket.set === 'function' ? ticket.set('location', found) : (ticket.location = found));
     }
   }
 }

@@ -73,6 +73,19 @@ app.get('*', (req, res) => {
     res.sendFile(path.join(__dirname, '../public', 'index.html'));
 });
 
+// Central error handler (N1): never leak stacktraces or internal file paths to clients
+app.use((err, req, res, next) => {
+    if (res.headersSent) {
+        return next(err);
+    }
+    if (err && (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400 && 'body' in err))) {
+        return res.status(400).json({ message: 'Ungültiges JSON-Format' });
+    }
+    const status = (err && Number.isInteger(err.status) && err.status >= 400 && err.status < 500) ? err.status : 500;
+    console.error('[Server] Unhandled request error:', err?.message || err);
+    return res.status(status).json({ message: status === 500 ? 'Internal Server Error' : 'Bad Request' });
+});
+
 // Start Server
 if (require.main === module) {
     process.on('unhandledRejection', (reason) => {

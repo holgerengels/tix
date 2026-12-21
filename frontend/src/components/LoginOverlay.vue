@@ -53,11 +53,18 @@ const handleLogin = async () => {
             isPwa
         });
         
+        const previousUsername = (auth.user?.username || '').toLowerCase();
+        const newUsername = (res.data.user?.username || '').toLowerCase();
+
         // Update global auth state
         auth.login(res.data.token, res.data.user, res.data.refreshToken);
         
-        // Retry queued requests
-        requestQueue.retryAll(res.data.token);
+        // N5: Only retry queued requests if the same user re-authenticated; discard on user switch
+        if (previousUsername && previousUsername !== newUsername) {
+            requestQueue.clear();
+        } else {
+            requestQueue.retryAll(res.data.token);
+        }
         
     } catch (err) {
         console.error(err);

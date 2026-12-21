@@ -282,4 +282,20 @@ describe('auth.getUsers & auth.getGroups in LDAP mode (devmode: false)', () => {
         const rejected = await auth.refreshAccessToken(removedRefresh);
         expect(rejected).toBeNull();
     });
+
+    it('decodes UTF-8 hex escapes in DNs without unescaping RFC 4514 structural characters like commas or quotes (M8)', () => {
+        const realLdap = jest.requireActual('ldapjs');
+
+        // ldapjs serializes "CN=Müller\, Hans,OU=Lehrer,DC=domain,DC=local" as "CN=M\c3\bcller\2c Hans,OU=Lehrer,DC=domain,DC=local"
+        const serializedCommaDn = 'CN=M\\c3\\bcller\\2c Hans,OU=Lehrer,DC=domain,DC=local';
+        const decodedCommaDn = auth.decodeDN(serializedCommaDn);
+        expect(decodedCommaDn).toBe('CN=Müller\\, Hans,OU=Lehrer,DC=domain,DC=local');
+        expect(() => realLdap.parseDN(decodedCommaDn)).not.toThrow();
+
+        // Quotes, semicolons, and literal percent signs must also remain valid RFC 4514 DNs
+        const specialDn = 'CN=Schulz\\22Jr.\\22\\3b 100%,OU=Lehrer,DC=domain,DC=local';
+        const decodedSpecialDn = auth.decodeDN(specialDn);
+        expect(decodedSpecialDn).toBe('CN=Schulz\\"Jr.\\"\\; 100%,OU=Lehrer,DC=domain,DC=local');
+        expect(() => realLdap.parseDN(decodedSpecialDn)).not.toThrow();
+    });
 });

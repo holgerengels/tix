@@ -38,6 +38,36 @@ export async function resubscribePush() {
     }
 }
 
+/**
+ * Unsubscribes the active browser PushSubscription and removes it on the backend (N4).
+ * Uses `fetch` directly to avoid triggering axios 401 retry/queue interceptors during logout.
+ */
+export async function unsubscribePush(authToken) {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    if (typeof window === 'undefined' || !('PushManager' in window)) return;
+
+    try {
+        const registration = await navigator.serviceWorker.ready;
+        const existing = await registration.pushManager.getSubscription();
+        if (!existing) return;
+
+        if (authToken && typeof fetch === 'function') {
+            await fetch('/api/push/unsubscribe', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${authToken}`
+                },
+                body: JSON.stringify({ endpoint: existing.endpoint })
+            }).catch(() => {});
+        }
+
+        await existing.unsubscribe().catch(() => {});
+    } catch (err) {
+        console.error('[PushResubscribe] Failed to unsubscribe on logout:', err);
+    }
+}
+
 function urlBase64ToUint8Array(base64String) {
     const padding = '='.repeat((4 - base64String.length % 4) % 4);
     const base64 = (base64String + padding)

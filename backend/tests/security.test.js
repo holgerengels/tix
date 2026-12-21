@@ -724,5 +724,264 @@ describe('Security and Authorization', () => {
         expect(freshEditRes.body.title).toBe('Aktuelle Bearbeitung');
         expect(freshEditRes.body.state).toBe('geschlossen.storniert');
     });
+
+    it('should enforce assignee group membership on Außerunterrichtliche Veranstaltung while allowing AL/SL self-applications (H5)', async () => {
+        const futureDate = new Date(Date.now() + 7 * 86400000).toISOString().split('T')[0];
+        const baseAuv = {
+            type: 'Außerunterrichtliche Veranstaltung',
+            title: 'Museumsbesuch',
+            dateFrom: futureDate,
+            lessonFrom: 1,
+            dateUntil: futureDate,
+            lessonUntil: 6,
+            location: 'Ulm',
+            estimatedCosts: '0 €',
+            estimatedCostsPerStudent: '5 €',
+            students: '10a (24 SuS)',
+            colleaguesAgree: true,
+            acrossDepartments: false
+        };
+
+        // Ordinary teacher cannot set themselves (or another non-AL/SL teacher) as approver
+        const selfTeacherRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({ ...baseAuv, assignee: 'lehrer1' });
+        expect(selfTeacherRes.status).toBe(400);
+        expect(selfTeacherRes.body.message).toContain('zulässigen Gruppe');
+
+        // Ordinary teacher naming an actual Abteilungsleitung user succeeds
+        const validTeacherRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({ ...baseAuv, assignee: 'abteilungsleiter' });
+        expect(validTeacherRes.status).toBe(201);
+
+        // Abteilungsleitung and Schulleitung MAY submit applications with themselves as assignee
+        const alSelfRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.abteilungsleiter}`)
+            .send({ ...baseAuv, assignee: 'abteilungsleiter' });
+        expect(alSelfRes.status).toBe(201);
+
+        const slSelfRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.schulleiter}`)
+            .send({ ...baseAuv, assignee: 'schulleiter' });
+        expect(slSelfRes.status).toBe(201);
+    });
+
+    it('should preserve archived attachments on reopened tickets and clean up GridFS on ticket deletion (M3 & M4)', async () => {
+        // 1. Upload attachment and create an IT-Ticket
+        const uploadRes = await request(app)
+            .post('/api/attachments')
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .set('x-filename', encodeURIComponent('beleg.pdf'))
+            .set('x-content-type', 'application/pdf')
+            .set('content-length', '9')
+            .send('pdf-bytes');
+        expect(uploadRes.status).toBe(201);
+        const attachment = {
+            fileId: uploadRes.body.fileId,
+            filename: 'beleg.pdf',
+            contentType: 'application/pdf'
+        };
+
+        const createRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({
+                type: 'IT-Ticket',
+                title: 'Mit Anhang',
+                category: 'Hardware',
+                location: 'R101',
+                description: '<p>Siehe Anhang</p>',
+                attachments: [attachment]
+            });
+        expect(createRes.status).toBe(201);
+        const original = createRes.body;
+
+        // Close original and reopen it (sharing the same fileId)
+        await request(app)
+            .post(`/api/tickets/${original._id}/action`)
+            .set('Authorization', `Bearer ${tokens.netzwerker}`)
+            .send({ actionName: 'ablehnen' });
+
+        const reopenRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({
+                type: 'IT-Ticket',
+                title: 'Mit Anhang',
+                category: 'Hardware',
+                location: 'R101',
+                description: '<p>Wiedereröffnet</p>',
+                attachments: [attachment],
+                reopenOf: original.id
+            });
+        expect(reopenRes.status).toBe(201);
+        const reopened = reopenRes.body;
+
+        // M4: Deleting the attachment on the reopened ticket unlinks it from reopened,
+        // WITHOUT deleting the GridFS blob or mutating the closed predecessor!
+        const delOnReopened = await request(app)
+            .delete(`/api/attachments/${attachment.fileId}?ticketId=${reopened._id}`)
+            .set('Authorization', `Bearer ${tokens.lehrer1}`);
+        expect(delOnReopened.status).toBe(200);
+
+        const dlStillAlive = await request(app)
+            .get(`/api/attachments/${attachment.fileId}`)
+            .set('Authorization', `Bearer ${tokens.lehrer1}`);
+        expect(dlStillAlive.status).toBe(200);
+        expect(dlStillAlive.body.toString()).toBe('pdf-bytes');
+
+        // M3: Deleting the remaining referencing ticket now deletes the orphaned GridFS file
+        const deleteOriginalRes = await request(app)
+            .delete(`/api/tickets/${original._id}`)
+            .set('Authorization', `Bearer ${tokens.schulleiter}`);
+        expect(deleteOriginalRes.status).toBe(200);
+
+        const dlAfterTicketDelete = await request(app)
+            .get(`/api/attachments/${attachment.fileId}`)
+            .set('Authorization', `Bearer ${tokens.admin}`);
+        expect(dlAfterTicketDelete.status).toBe(404);
+    });
+
+    it('should harden CalDAV ICS escaping, DURATION/folding parsing, and DB collision checks with human-readable IDs (M1, M2, N9)', async () => {
+        const caldav = require('../src/caldav');
+        const Ticket = require('../src/models/ticket');
+
+        // M1: Escaping & strict time/date validation
+        expect(caldav.escapeIcsText('Zeile 1\r\nSUMMARY:Injected;a,b\\c')).toBe('Zeile 1\\nSUMMARY:Injected\\;a\\,b\\\\c');
+        expect(caldav.sanitizeIcsQuotedParam('Max "Evil"\r\nATTENDEE:mailto:x@y')).toBe('Max Evil ATTENDEE:mailto:x@y');
+        await expect(
+            caldav.addEvent('Raum 101', 'RES-1', '2026-12-25', '14:00\r\nRRULE:FREQ=DAILY', '15:00', 'Test')
+        ).rejects.toThrow(/Ungültiges Zeitformat/);
+
+        // M2: Unfolding + DURATION + all-day event without DTEND
+        const parsed = caldav.parseIcs([
+            'BEGIN:VCALENDAR',
+            'BEGIN:VEVENT',
+            'UID:folded-\r\n 123',
+            'DTSTART:20260504T080000Z',
+            'DURATION:PT90M',
+            'END:VEVENT',
+            'BEGIN:VEVENT',
+            'UID:allday-1',
+            'DTSTART;VALUE=DATE:20260506',
+            'END:VEVENT',
+            'END:VCALENDAR'
+        ].join('\r\n'));
+        expect(parsed).toHaveLength(2);
+        expect(parsed[0].uid).toBe('folded-123');
+        expect(parsed[0].end).toBe('20260504T093000Z');
+        expect(parsed[1].end).toBe('20260507');
+
+        // N9: DB collision check must NOT silently skip due to CastError when excludeTicketId is "RES-12"
+        const getCalSpy = jest.spyOn(caldav, 'getCalendars');
+        await Ticket.create({
+            id: 'RES-11',
+            type: 'Raumreservierung',
+            state: 'offen.eingetragen',
+            title: 'Bestehende Buchung',
+            creator: 'lehrer1',
+            date: '2026-12-28',
+            termin: { room: 'Raum 318 (Konferenz)', start: '10:00', end: '11:00' }
+        });
+
+        // Mock axios/CalDAV HTTP via internal client by mocking getCalendars? No: checkRoomAvailability calls internal getCalendars,
+        // so spy on axios to return an empty multistatus XML for CalDAV and test the real MongoDB overlap check!
+        const axios = require('axios');
+        const createSpy = jest.spyOn(axios, 'create').mockReturnValue({
+            defaults: { baseURL: 'https://caldav.example.local' },
+            request: jest.fn(async ({ method }) => {
+                if (method === 'PROPFIND') {
+                    return {
+                        data: `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/SOGo/dav/raeume/Calendar/318/</d:href><d:propstat><d:prop><d:displayname>Raum 318 (Konferenz)</d:displayname><d:resourcetype><d:collection/><c:calendar/></d:resourcetype></d:prop></d:propstat></d:response></d:multistatus>`
+                    };
+                }
+                return { data: `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"></d:multistatus>` };
+            })
+        });
+        try {
+            const availableCollision = await caldav.checkRoomAvailability(
+                'Raum 318 (Konferenz)',
+                '2026-12-28',
+                '10:30',
+                '11:30',
+                'RES-12'
+            );
+            expect(availableCollision).toBe(false);
+
+            const availableSelf = await caldav.checkRoomAvailability(
+                'Raum 318 (Konferenz)',
+                '2026-12-28',
+                '10:00',
+                '11:00',
+                'RES-11'
+            );
+            expect(availableSelf).toBe(true);
+        } finally {
+            createSpy.mockRestore();
+            getCalSpy.mockRestore();
+        }
+    });
+
+    it('should not leak stacktraces on invalid JSON, return 404 on invalid ObjectIds, compute Krankmeldung titles, and unsubscribe push (N1, N2, N4, N7)', async () => {
+        // N1: Invalid JSON payload returns clean 400 without stacktrace
+        const badJsonRes = await request(app)
+            .post('/api/login')
+            .set('Content-Type', 'application/json')
+            .send('{"username": "admin", broken');
+        expect(badJsonRes.status).toBe(400);
+        expect(badJsonRes.text).not.toContain('SyntaxError');
+        expect(badJsonRes.text).not.toContain('/home/');
+
+        // N2: Invalid ObjectIds return 404 instead of 500 CastError
+        const delTicketRes = await request(app)
+            .delete('/api/tickets/not-a-valid-objectid')
+            .set('Authorization', `Bearer ${tokens.admin}`);
+        expect(delTicketRes.status).toBe(404);
+
+        const logsRes = await request(app)
+            .get('/api/tickets/not-a-valid-objectid/logs')
+            .set('Authorization', `Bearer ${tokens.admin}`);
+        expect(logsRes.status).toBe(404);
+
+        const delSubRes = await request(app)
+            .delete('/api/settings/subscriptions/not-a-valid-objectid')
+            .set('Authorization', `Bearer ${tokens.admin}`);
+        expect(delSubRes.status).toBe(404);
+
+        // N7: Krankmeldung title computed server-side with creator's full name
+        const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+        const krmRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({
+                type: 'Krankmeldung',
+                title: '  (selbst)',
+                dateFrom: tomorrow,
+                dateUntil: tomorrow,
+                who: 'Ich selbst',
+                exam: false
+            });
+        expect(krmRes.status).toBe(201);
+        expect(krmRes.body.title).toBe('Max Mustermann (selbst)');
+
+        // N4: Push unsubscribe endpoint deletes the stored subscription
+        const PushSubscription = require('../src/models/pushSubscription');
+        await PushSubscription.create({
+            userId: 'lehrer1',
+            subscription: { endpoint: 'https://push.example.org/sub/abc' }
+        });
+        const unsubRes = await request(app)
+            .post('/api/push/unsubscribe')
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({ endpoint: 'https://push.example.org/sub/abc' });
+        expect(unsubRes.status).toBe(200);
+        const remainingSubs = await PushSubscription.countDocuments({ userId: 'lehrer1' });
+        expect(remainingSubs).toBe(0);
+    });
 });
 

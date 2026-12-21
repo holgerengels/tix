@@ -218,34 +218,61 @@ router.delete('/attachments/:fileId', verifyToken, async (req, res) => {
             return res.status(404).json({ message: 'File not found' });
         }
 
-        // Check permission: uploader or edit access
+        // Check permission: uploader, admin, or edit access on a referencing ticket
         const file = files[0];
-        const { canEdit } = require('./workflow');
+        const { canEdit, isAdmin } = require('./workflow');
         const Ticket = require('./models/ticket');
-        const ticket = await Ticket.findOne({ 'attachments.fileId': fileId });
+        const referencingTickets = await Ticket.find({ 'attachments.fileId': fileId });
+        const userGroups = req.user.groups || [];
 
-        if (file.metadata?.uploadedBy !== req.user.username) {
-            if (!ticket || !canEdit(ticket.type, req.user.groups)) {
-                return res.status(403).json({ message: 'Not authorized to delete this attachment' });
-            }
+        const isUploader = file.metadata?.uploadedBy === req.user.username;
+        const userIsAdmin = isAdmin(userGroups);
+        const canEditReferencing = referencingTickets.some(t => canEdit(t.type, userGroups));
+
+        if (!isUploader && !userIsAdmin && !canEditReferencing) {
+            return res.status(403).json({ message: 'Not authorized to delete this attachment' });
         }
 
-        // Remove from GridFS
-        await activeBucket.delete(fileObjectId);
+        // M4: Never mutate closed archive tickets (geschlossen.*); unlink only from matching open ticket(s)
+        const requestedId = typeof req.query.ticketId === 'string' ? req.query.ticketId.trim() : '';
+        const openTickets = referencingTickets.filter(t => !String(t.state || '').startsWith('geschlossen.'));
+        const targetOpenIds = openTickets
+            .filter(t => requestedId ? (String(t._id) === requestedId || t.id === requestedId) : openTickets.length === 1)
+            .map(t => t._id);
 
-        // Remove from ticket if associated
-        if (ticket) {
-            const attachments = (ticket.get('attachments') || []).filter(a => a.fileId !== fileId);
-            ticket.set('attachments', attachments);
-            ticket.markModified('attachments');
-            await ticket.save();
+        if (targetOpenIds.length > 0) {
+            await Ticket.updateMany({ _id: { $in: targetOpenIds } }, { $pull: { attachments: { fileId } } });
         }
 
-        res.json({ message: 'Attachment deleted' });
+        const deletedCount = await deleteUnreferencedAttachmentFiles([{ fileId }]);
+        res.json({ message: deletedCount > 0 ? 'Attachment deleted' : 'Attachment unlinked' });
     } catch (err) {
         console.error('Attachment delete error:', err);
         res.status(500).json({ message: 'Attachment deletion failed' });
     }
 });
 
+/**
+ * Deletes GridFS files whose `fileId` is no longer referenced by any Ticket document (M3 & M4).
+ */
+async function deleteUnreferencedAttachmentFiles(attachments) {
+    const activeBucket = Array.isArray(attachments) && attachments.length > 0 ? getBucket() : null;
+    if (!activeBucket) return 0;
+
+    const Ticket = require('./models/ticket');
+    const uniqueFileIds = [...new Set(
+        attachments.map(a => String(a?.fileId || '').trim()).filter(id => id && ObjectId.isValid(id))
+    )];
+
+    let deleted = 0;
+    for (const fileId of uniqueFileIds) {
+        if (!(await Ticket.exists({ 'attachments.fileId': fileId }))) {
+            await activeBucket.delete(new ObjectId(fileId)).catch(() => {});
+            deleted++;
+        }
+    }
+    return deleted;
+}
+
+router.deleteUnreferencedAttachmentFiles = deleteUnreferencedAttachmentFiles;
 module.exports = router;

@@ -20,14 +20,34 @@ const escapeLDAP = (str) => {
     });
 };
 
+// RFC 4514 characters that carry structural meaning in DNs and must remain escaped after UTF-8 decoding (M8)
+const RFC4514_ESCAPED_ASCII = new Set(['"', '+', ',', ';', '<', '>', '\\', '=', '#', ' ']);
+
 const decodeDN = (dn) => {
     if (!dn) return '';
-    try {
-        const urlEncoded = dn.replace(/\\([0-9a-fA-F]{2})/g, (match, hex) => '%' + hex);
-        return decodeURIComponent(urlEncoded);
-    } catch (e) {
-        return dn;
-    }
+    const str = String(dn);
+    return str.replace(/\\\\|(?:\\[0-9a-fA-F]{2})+|\\./g, (token) => {
+        if (token.length === 2) {
+            return token;
+        }
+        const hexBytes = token.slice(1).split('\\').map(h => parseInt(h, 16));
+        const decoded = Buffer.from(hexBytes).toString('utf8');
+        let out = '';
+        for (let i = 0; i < decoded.length; i++) {
+            const ch = decoded[i];
+            const code = ch.charCodeAt(0);
+            if (code === 0) {
+                out += '\\00';
+            } else if (RFC4514_ESCAPED_ASCII.has(ch)) {
+                out += '\\' + ch;
+            } else if (code < 0x20 || code === 0x7f) {
+                out += '\\' + code.toString(16).padStart(2, '0');
+            } else {
+                out += ch;
+            }
+        }
+        return out;
+    });
 };
 
 
@@ -960,5 +980,6 @@ module.exports = {
     refreshAccessToken,
     extendAccessToken,
     generateRefreshToken,
+    decodeDN,
     ...(process.env.NODE_ENV === 'test' ? { _testSecrets: { SECRET_KEY, REFRESH_SECRET_KEY } } : {})
 };

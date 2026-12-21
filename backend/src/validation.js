@@ -26,52 +26,44 @@ function sanitizeRichText(val) {
     return sanitizeHtml(val, RICH_TEXT_SANITIZE_OPTS).trim();
 }
 
+const TERMIN_SUBKEYS = ['date', 'start', 'end', 'room'];
+const ATTACHMENT_STR_KEYS = ['fileId', 'filename', 'contentType'];
+const canonicalFieldKey = (k) => (k === 'titel' ? 'title' : (k === 'beschreibung' ? 'description' : k));
+
+function sanitizeObjectStringKeys(obj, keys) {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return obj;
+    const clean = { ...obj };
+    for (const k of keys) {
+        if (typeof clean[k] === 'string') clean[k] = sanitizeSingleLine(clean[k]);
+    }
+    return clean;
+}
+
 function sanitizeFieldValue(field, value) {
     if (value === null || value === undefined) return value;
     const type = field?.type || 'Text';
 
-    if (type === 'RichText') {
-        return typeof value === 'string' ? sanitizeRichText(value) : '';
-    }
-    if (type === 'Boolean') {
-        return typeof value === 'boolean' ? value : Boolean(value);
-    }
+    if (type === 'RichText') return typeof value === 'string' ? sanitizeRichText(value) : '';
+    if (type === 'Boolean') return typeof value === 'boolean' ? value : Boolean(value);
     if (type === 'Integer') {
         if (value === '') return '';
         const n = Number(value);
         return Number.isFinite(n) ? Math.trunc(n) : value;
     }
-    if (type === 'Termin') {
-        if (typeof value !== 'object' || Array.isArray(value)) return value;
-        const clean = { ...value };
-        for (const k of ['date', 'start', 'end', 'room']) {
-            if (typeof clean[k] === 'string') clean[k] = sanitizeSingleLine(clean[k]);
-        }
-        return clean;
+    if (type === 'Termin') return sanitizeObjectStringKeys(value, TERMIN_SUBKEYS);
+    if (type === 'Attachments') {
+        return Array.isArray(value)
+            ? value.filter(v => v && typeof v === 'object' && !Array.isArray(v)).map(v => sanitizeObjectStringKeys(v, ATTACHMENT_STR_KEYS))
+            : [];
     }
     if (type === 'ObjectArray') {
         if (!Array.isArray(value)) return [];
-        const subFieldMap = new Map((field.items?.fields || []).map(sf => [sf.name, sf]));
+        const subMap = new Map((field.items?.fields || []).map(sf => [sf.name, sf]));
         return value
             .filter(row => row && typeof row === 'object' && !Array.isArray(row))
-            .map(row => {
-                const cleanRow = {};
-                for (const [k, v] of Object.entries(row)) {
-                    cleanRow[k] = sanitizeFieldValue(subFieldMap.get(k) || { type: 'Text' }, v);
-                }
-                return cleanRow;
-            });
-    }
-    if (type === 'Attachments') {
-        if (!Array.isArray(value)) return [];
-        return value
-            .filter(item => item && typeof item === 'object' && !Array.isArray(item))
-            .map(item => ({
-                ...item,
-                ...(typeof item.fileId === 'string' ? { fileId: sanitizeSingleLine(item.fileId) } : {}),
-                ...(typeof item.filename === 'string' ? { filename: sanitizeSingleLine(item.filename) } : {}),
-                ...(typeof item.contentType === 'string' ? { contentType: sanitizeSingleLine(item.contentType) } : {})
-            }));
+            .map(row => Object.fromEntries(
+                Object.entries(row).map(([k, v]) => [k, sanitizeFieldValue(subMap.get(k) || { type: 'Text' }, v)])
+            ));
     }
     if (type === 'Array' || type === 'Badges' || type === 'Lessons' || field?.multiple === true) {
         if (!Array.isArray(value)) return [];
@@ -91,65 +83,45 @@ function mergeWorkflowFields(wf = null, formFields = null) {
     return fieldMap;
 }
 
+function sanitizeEntry(fieldMap, rawKey, val, onlyKnown = false) {
+    const key = canonicalFieldKey(rawKey);
+    if (fieldMap.has(key)) return [key, sanitizeFieldValue(fieldMap.get(key), val)];
+    if (key.includes('.')) {
+        const parts = key.split('.');
+        if (parts.length === 2 && fieldMap.get(parts[0])?.type === 'Termin' && TERMIN_SUBKEYS.includes(parts[1])) {
+            return [key, typeof val === 'string' ? sanitizeSingleLine(val) : val];
+        }
+    }
+    return onlyKnown ? null : [rawKey, sanitizeFieldValue({ type: 'Text' }, val)];
+}
+
 function sanitizeTicketInput(rawData, wf = null, formFields = null) {
     if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) return {};
     const fieldMap = mergeWorkflowFields(wf, formFields);
-
-    const sanitized = {};
-    for (const [key, val] of Object.entries(rawData)) {
-        const lookupKey = key === 'titel' ? 'title' : (key === 'beschreibung' ? 'description' : key);
-        if (lookupKey.includes('.')) {
-            const [rootKey] = lookupKey.split('.');
-            if (fieldMap.get(rootKey)?.type === 'Termin') {
-                sanitized[key] = typeof val === 'string' ? sanitizeSingleLine(val) : val;
-                continue;
-            }
-        }
-        const fieldDef = fieldMap.get(lookupKey) || { type: 'Text' };
-        sanitized[key] = sanitizeFieldValue(fieldDef, val);
-    }
-    return sanitized;
+    return Object.fromEntries(Object.entries(rawData).map(([k, v]) => sanitizeEntry(fieldMap, k, v, false)));
 }
 
 /**
- * Filters sanitized client input against the evaluated workflow/form field definitions.
- * Only fields defined in the workflow/form that are currently visible and not readonly
- * (or marked as `computed`) are accepted from client requests.
+ * Sanitizes and filters client input against evaluated workflow/form field definitions in one pass.
+ * Only visible, non-readonly (or `computed`) fields are accepted.
  */
 function filterWritableFields(
-    sanitizedData,
+    rawData,
     wf = null,
     { formFields = null, ticketContext = {}, user = null, forceAllVisible = false } = {}
 ) {
-    if (!sanitizedData || typeof sanitizedData !== 'object' || Array.isArray(sanitizedData)) return {};
-    const fieldMap = mergeWorkflowFields(wf, formFields);
-    const evaluated = evaluateFields(Array.from(fieldMap.values()), ticketContext, user);
-
+    if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) return {};
+    const evaluated = evaluateFields(Array.from(mergeWorkflowFields(wf, formFields).values()), ticketContext, user);
     const writableMap = new Map();
-    for (const field of evaluated) {
-        if (!field || !field.name || field.name === 'state') continue;
-        const isVisible = forceAllVisible ? true : field.visible !== false;
-        const isReadonly = field.readonly === true;
-        if ((isVisible && !isReadonly) || Boolean(field.computed)) {
-            writableMap.set(field.name, field);
+    for (const f of evaluated) {
+        if (f?.name && f.name !== 'state' && (((forceAllVisible || f.visible !== false) && f.readonly !== true) || f.computed)) {
+            writableMap.set(f.name, f);
         }
     }
-
     const filtered = {};
-    for (const [rawKey, val] of Object.entries(sanitizedData)) {
-        const canonicalKey = rawKey === 'titel' ? 'title' : (rawKey === 'beschreibung' ? 'description' : rawKey);
-        if (writableMap.has(canonicalKey)) {
-            filtered[canonicalKey] = val;
-        } else if (canonicalKey.includes('.')) {
-            const parts = canonicalKey.split('.');
-            if (parts.length === 2) {
-                const [rootKey, subKey] = parts;
-                const rootField = writableMap.get(rootKey);
-                if (rootField?.type === 'Termin' && ['date', 'start', 'end', 'room'].includes(subKey)) {
-                    filtered[canonicalKey] = typeof val === 'string' ? sanitizeSingleLine(val) : val;
-                }
-            }
-        }
+    for (const [k, v] of Object.entries(rawData)) {
+        const entry = sanitizeEntry(writableMap, k, v, true);
+        if (entry) filtered[entry[0]] = entry[1];
     }
     return filtered;
 }
@@ -309,19 +281,8 @@ function getCompiledEvaluator(expr, validKeys, isAsync) {
 
 const createSafeEvaluator = (expr, ticketData, user = null, action = null, isAsync = false) => {
     const data = ticketData || {};
-    const validKeys = [];
-    const validValues = [];
-    for (const [k, v] of Object.entries(data)) {
-        if (IDENTIFIER_REGEX.test(k)) {
-            validKeys.push(k);
-            validValues.push(v);
-        }
-    }
 
-    validKeys.push('ticket');
-    validValues.push(data);
-
-    // Inject helpers
+    // Inject helpers (defined first so ticketData keys cannot shadow helper names)
     const helpers = {
         format: (date, fmt) => date ? format(new Date(date), fmt, { locale: de }) : '',
         formatDistance: (d1, d2) => d1 && d2 ? formatDistance(new Date(d1), new Date(d2), { locale: de }) : '',
@@ -345,6 +306,18 @@ const createSafeEvaluator = (expr, ticketData, user = null, action = null, isAsy
             return await checkRoomAvailability(termin.room, date, termin.start, termin.end, excludeTicketId);
         }
     };
+
+    const validKeys = [];
+    const validValues = [];
+    for (const [k, v] of Object.entries(data)) {
+        if (k !== 'ticket' && !Object.prototype.hasOwnProperty.call(helpers, k) && IDENTIFIER_REGEX.test(k)) {
+            validKeys.push(k);
+            validValues.push(v);
+        }
+    }
+
+    validKeys.push('ticket');
+    validValues.push(data);
 
     for (const [key, val] of Object.entries(helpers)) {
         validKeys.push(key);
@@ -429,12 +402,47 @@ function validateTicket(ticketData, workflow, formFields = null, user = null, ac
     const fieldsToValidate = formFields || workflow.fields || [];
     const evaluatedFields = evaluateFields(fieldsToValidate, ticketData, user);
     const asyncTasks = [];
+    let cachedAllUsersPromise = null;
+    const loadAllUsersOnce = () => {
+        if (!cachedAllUsersPromise) {
+            const { getUsers } = require('./auth');
+            cachedAllUsersPromise = getUsers().catch(() => []);
+        }
+        return cachedAllUsersPromise;
+    };
 
     for (const field of evaluatedFields) {
         if (field.required && field.visible !== false) {
             const val = ticketData[field.name];
             if (val === undefined || val === null || val === '') {
                 errors.push(`Das Feld '${field.label || field.name}' ist ein Pflichtfeld.`);
+            }
+        }
+
+        // H5: Server-side group membership check for User fields with configured groups
+        if (
+            field.type === 'User' &&
+            Array.isArray(field.groups) &&
+            field.groups.length > 0 &&
+            !(field.allowFreetext === true || field.freetext === true)
+        ) {
+            const rawUserVal = ticketData[field.name];
+            if (typeof rawUserVal === 'string' && rawUserVal.trim() !== '') {
+                const targetUsername = rawUserVal.trim().toLowerCase();
+                const allowedGroups = new Set([
+                    ...field.groups,
+                    'Administration',
+                    ...(field.groups.includes('Abteilungsleitung') ? ['Schulleitung'] : [])
+                ]);
+                asyncTasks.push(
+                    loadAllUsersOnce().then(allUsers => {
+                        if (!Array.isArray(allUsers) || allUsers.length === 0) return;
+                        const matched = allUsers.find(u => (u.username || '').toLowerCase() === targetUsername);
+                        if (!matched || !(matched.groups || []).some(g => allowedGroups.has(g))) {
+                            errors.push(`Benutzer '${rawUserVal}' gehört keiner zulässigen Gruppe für '${field.label || field.name}' an.`);
+                        }
+                    })
+                );
             }
         }
 
@@ -536,6 +544,14 @@ function computeSummary(ticketData, wf) {
     }
 }
 
+function seedUserDisplayName(username, displayName) {
+    if (!username || !displayName) return;
+    userCache.set(String(username).toLowerCase(), {
+        displayName: String(displayName),
+        timestamp: Date.now()
+    });
+}
+
 function clearValidationCaches() {
     userCache.clear();
     evaluatorCache.clear();
@@ -559,6 +575,7 @@ module.exports = {
     filterWritableFields,
     preloadUserCache,
     getBackendDisplayName,
+    seedUserDisplayName,
     getEvaluatorCacheSize: () => evaluatorCache.size,
     getUserCacheSize: () => userCache.size,
     clearValidationCaches

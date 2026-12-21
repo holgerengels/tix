@@ -109,4 +109,16 @@ describe('Axios interceptors & Auth handling', () => {
         expect(showErrorDialog).toHaveBeenCalledWith('Keine Berechtigung für diese Aktion');
         expect(authStore.showLogin).toBe(false);
     });
+
+    it('clears queued requests when logging out so a subsequent user cannot replay them (N5)', () => {
+        authStore.login('token-alice', { username: 'alice', groups: ['Lehrkräfte'] });
+        const spyFactory = vi.fn();
+        requestQueueStore.add(spyFactory);
+        expect(requestQueueStore.queue.length).toBe(1);
+
+        authStore.logout();
+
+        expect(requestQueueStore.queue.length).toBe(0);
+        expect(spyFactory).not.toHaveBeenCalled();
+    });
 });
