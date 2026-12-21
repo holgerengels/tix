@@ -10,7 +10,7 @@ const Log = require('../src/models/log');
 const Ticket = require('../src/models/ticket');
 
 const connectDB = require('../src/db');
-const { login, verifyToken, generateRefreshToken, refreshAccessToken, extendAccessToken } = require('../src/auth');
+const { login, verifyToken, generateRefreshToken, refreshAccessToken, extendAccessToken, _testSecrets } = require('../src/auth');
 
 beforeAll(async () => {
     await connectDB();
@@ -43,7 +43,7 @@ describe('Strict lowercase usernames across Mongo models and JWT tokens', () => 
         it('should normalize req.user.username in verifyToken middleware', () => {
             const req = {
                 headers: {
-                    authorization: `Bearer ${jwt.sign({ username: 'MixedCaseUser' }, 'supersecretkey')}`
+                    authorization: `Bearer ${jwt.sign({ username: 'MixedCaseUser' }, _testSecrets.SECRET_KEY)}`
                 }
             };
             const res = {};

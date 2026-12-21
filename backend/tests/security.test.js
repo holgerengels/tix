@@ -169,6 +169,132 @@ describe('Security and Authorization', () => {
             .set('Authorization', 'Bearer invalid.jwt.token');
         expect(resInvalidSig.status).toBe(401);
         expect(resInvalidSig.body.message).toBe('Failed to authenticate token');
+
+        // Hardcoded legacy secret must never be accepted (C-02)
+        const jwt = require('jsonwebtoken');
+        const legacyForged = jwt.sign({ username: 'admin', groups: ['Administration'] }, 'supersecretkey');
+        const resLegacy = await request(app)
+            .get('/api/tickets')
+            .set('Authorization', `Bearer ${legacyForged}`);
+        expect(resLegacy.status).toBe(401);
+    });
+
+    it('should reject empty, missing, or non-string passwords on login (C-01)', async () => {
+        const payloads = [
+            { username: 'admin', password: '' },
+            { username: 'admin', password: null },
+            { username: 'admin' },
+            { username: 'admin', password: { $ne: '' } },
+            { username: '', password: 'password' },
+            { username: null, password: 'password' }
+        ];
+
+        for (const payload of payloads) {
+            const res = await request(app)
+                .post('/api/login')
+                .send(payload);
+            expect(res.status).toBe(401);
+            expect(res.body.token).toBeUndefined();
+        }
+    });
+
+    it('should block filter=admin and unknown filter values for non-admins on GET /api/tickets (C-03)', async () => {
+        // Non-admin trying filter=admin must receive 403
+        const resAdminFilter = await request(app)
+            .get('/api/tickets?filter=admin')
+            .set('Authorization', `Bearer ${tokens.hausmeister}`);
+        expect(resAdminFilter.status).toBe(403);
+
+        // Non-admin passing an unknown filter must NOT bypass read access control
+        const resUnknownFilter = await request(app)
+            .get('/api/tickets?filter=bypass')
+            .set('Authorization', `Bearer ${tokens.hausmeister}`);
+        expect(resUnknownFilter.status).toBe(200);
+        const tickets = resUnknownFilter.body.tickets || resUnknownFilter.body;
+        expect(tickets.some(t => t._id === ticketId)).toBe(false);
+
+        // Real admin can still use filter=admin
+        const resRealAdmin = await request(app)
+            .get('/api/tickets?filter=admin')
+            .set('Authorization', `Bearer ${tokens.admin}`);
+        expect(resRealAdmin.status).toBe(200);
+        expect(resRealAdmin.body.some(t => t._id === ticketId)).toBe(true);
+    });
+
+    it('should prevent mass assignment of protected fields and unknown ticket types (C-04)', async () => {
+        // 1. Unknown ticket type must be rejected with 400 (cannot bypass canCreate/validation)
+        const unknownTypeRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.hausmeister}`)
+            .send({ type: 'NonExistentType', title: 'Evil' });
+        expect(unknownTypeRes.status).toBe(400);
+
+        // 2. Shadowing type via typ must not bypass access control
+        const shadowedTypeRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.hausmeister}`)
+            .send({
+                type: 'Krankmeldung',
+                typ: 'NonExistentType',
+                dateFrom: '2026-12-25',
+                dateUntil: '2026-12-25',
+                who: 'Ich selbst'
+            });
+        expect(shadowedTypeRes.status).toBe(403);
+
+        // 3. Action formData must not overwrite protected system fields (state, creator, type, starredBy)
+        const actionRes = await request(app)
+            .post(`/api/tickets/${ticketId}/action`)
+            .set('Authorization', `Bearer ${tokens.stundenplaner}`)
+            .send({
+                actionName: 'bearbeiten',
+                formData: {
+                    state: 'geschlossen.erledigt',
+                    creator: 'admin',
+                    type: 'IT-Ticket',
+                    starredBy: ['admin'],
+                    assignee: 'stundenplaner'
+                }
+            });
+        expect(actionRes.status).toBe(200);
+        expect(actionRes.body.state).toBe('offen.neu');
+        expect(actionRes.body.creator).toBe('stundenplaner');
+        expect(actionRes.body.type).toBe('Stundenplan-Ticket');
+        expect(actionRes.body.starredBy || []).not.toContain('admin');
+
+        // 4. Attaching another user's uploaded fileId to own ticket must be rejected with 403
+        const uploadRes = await request(app)
+            .post('/api/attachments')
+            .set('Authorization', `Bearer ${tokens.stundenplaner}`)
+            .set('x-filename', encodeURIComponent('secret.txt'))
+            .set('x-content-type', 'text/plain')
+            .set('content-length', '6')
+            .send('secret');
+        expect(uploadRes.status).toBe(201);
+
+        const hijackRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.hausmeister}`)
+            .send({
+                type: 'IT-Ticket',
+                title: 'Hijack attempt',
+                description: 'Attempt',
+                category: 'Hardware',
+                location: 'Raum 100',
+                attachments: [{ fileId: uploadRes.body.fileId, filename: 'secret.txt' }]
+            });
+        expect(hijackRes.status).toBe(403);
+    });
+
+    it('should reject NoSQL operator objects in subscription filters (C-05)', async () => {
+        const badSubRes = await request(app)
+            .post('/api/settings/subscriptions')
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({
+                name: 'Operator injection',
+                filter: { type: { $ne: null } }
+            });
+        expect(badSubRes.status).toBe(400);
     });
 });
 

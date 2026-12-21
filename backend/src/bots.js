@@ -95,7 +95,8 @@ async function createSubTicket(parentTicket, type, data, creator = 'system') {
 
 function loadBots() {
     console.log('Loading bots...');
-    const files = fs.readdirSync(CONFIG_DIR).filter(file => file.endsWith('.json'));
+    const IGNORED_CONFIG_FILES = new Set(['default.json', 'settings.json', 'vapid.json', 'jwt.json']);
+    const files = fs.readdirSync(CONFIG_DIR).filter(file => file.endsWith('.json') && !IGNORED_CONFIG_FILES.has(file));
 
     files.forEach(file => {
         try {

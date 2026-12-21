@@ -1,3 +1,6 @@
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const jwt = require('jsonwebtoken');
 const ldap = require('ldapjs');
 const User = require('./models/user');
@@ -48,8 +51,71 @@ const MOCK_USERS = [
     { username: 'netzwerker', password: 'password', groups: ['Netzwerkteam', 'Lehrkräfte'], displayName: 'Jens Schreiber', employeeId: 'j.schreiber' },
 ];
 
-const SECRET_KEY = 'supersecretkey'; // In prod, use .env
-const REFRESH_SECRET_KEY = 'supersecretrefreshkey'; // In prod, use .env
+const JWT_SECRETS_PATH = path.join(__dirname, '../../config/jwt.json');
+const JWT_ALGORITHM = 'HS256';
+
+function loadJwtSecrets() {
+    let jwtSecret = process.env.JWT_SECRET || settings.server?.jwtSecret || '';
+    let refreshSecret = process.env.JWT_REFRESH_SECRET || settings.server?.refreshSecret || '';
+
+    if (jwtSecret && refreshSecret) {
+        return { jwtSecret, refreshSecret };
+    }
+
+    // In tests, avoid touching config/jwt.json on disk; use ephemeral random secrets per process
+    if (process.env.NODE_ENV === 'test') {
+        return {
+            jwtSecret: jwtSecret || crypto.randomBytes(64).toString('hex'),
+            refreshSecret: refreshSecret || crypto.randomBytes(64).toString('hex')
+        };
+    }
+
+    // Try loading persisted secrets from config/jwt.json
+    let persisted = {};
+    try {
+        if (fs.existsSync(JWT_SECRETS_PATH)) {
+            persisted = JSON.parse(fs.readFileSync(JWT_SECRETS_PATH, 'utf8')) || {};
+        }
+    } catch (err) {
+        console.error(`[Auth] Error reading ${JWT_SECRETS_PATH}:`, err.message);
+    }
+
+    let generated = false;
+    if (!jwtSecret) {
+        if (typeof persisted.jwtSecret === 'string' && persisted.jwtSecret.length >= 32) {
+            jwtSecret = persisted.jwtSecret;
+        } else {
+            jwtSecret = crypto.randomBytes(64).toString('hex');
+            generated = true;
+        }
+    }
+    if (!refreshSecret) {
+        if (typeof persisted.refreshSecret === 'string' && persisted.refreshSecret.length >= 32) {
+            refreshSecret = persisted.refreshSecret;
+        } else {
+            refreshSecret = crypto.randomBytes(64).toString('hex');
+            generated = true;
+        }
+    }
+
+    if (generated) {
+        try {
+            fs.mkdirSync(path.dirname(JWT_SECRETS_PATH), { recursive: true });
+            fs.writeFileSync(
+                JWT_SECRETS_PATH,
+                JSON.stringify({ jwtSecret, refreshSecret }, null, 2),
+                { mode: 0o600 }
+            );
+            console.log('[Auth] Generated and persisted new JWT secrets in config/jwt.json.');
+        } catch (err) {
+            console.warn(`[Auth] Could not persist JWT secrets to ${JWT_SECRETS_PATH} (${err.message}); using ephemeral secrets for this process.`);
+        }
+    }
+
+    return { jwtSecret, refreshSecret };
+}
+
+const { jwtSecret: SECRET_KEY, refreshSecret: REFRESH_SECRET_KEY } = loadJwtSecrets();
 const ACCESS_TOKEN_EXPIRY = '1h';
 const REFRESH_TOKEN_EXPIRY = (settings.server && settings.server.refreshTokenExpiry) || '30d';
 
@@ -97,7 +163,15 @@ const mergeSubstituteGroups = async (username, groups) => {
 };
 
 const login = async (username, password, isPwa) => {
-    username = username.toLowerCase();
+    // Strictly reject missing, non-string, or empty credentials before any mock/LDAP lookup.
+    // Prevents LDAP unauthenticated bind (RFC 4513 §5.1.2) when password is "".
+    if (typeof username !== 'string' || typeof password !== 'string') {
+        return null;
+    }
+    username = username.trim().toLowerCase();
+    if (!username || password.length === 0) {
+        return null;
+    }
     console.log(`[Auth] Attempting login for user: ${username} (PWA: ${!!isPwa})`);
 
     // 1. DevMode / Mock Check
@@ -127,7 +201,7 @@ const login = async (username, password, isPwa) => {
             await mergeSubstituteGroups(user.username, groups);
 
             const lowerUsername = user.username.toLowerCase();
-            const token = jwt.sign({ username: lowerUsername, groups }, SECRET_KEY, { expiresIn: ACCESS_TOKEN_EXPIRY });
+            const token = jwt.sign({ username: lowerUsername, groups }, SECRET_KEY, { algorithm: JWT_ALGORITHM, expiresIn: ACCESS_TOKEN_EXPIRY });
             const result = { token, user: { username: lowerUsername, groups } };
             if (isPwa) result.refreshToken = generateRefreshToken(lowerUsername, groups);
             return result;
@@ -232,6 +306,12 @@ const login = async (username, password, isPwa) => {
                     }
 
                     // C. Verify Password (Bind as User)
+                    const bindDn = decodeDN(userEntry.dn);
+                    if (!bindDn || typeof password !== 'string' || password.length === 0) {
+                        safeUnbind(client);
+                        return finish(null);
+                    }
+
                     userClient = createLdapClient(ldapConfig);
                     userClient.on('error', (userErr) => {
                         console.error(`[Auth] LDAP User Client Error for ${username}:`, userErr);
@@ -240,7 +320,6 @@ const login = async (username, password, isPwa) => {
                         finish(null);
                     });
 
-                    const bindDn = decodeDN(userEntry.dn);
                     userClient.bind(bindDn, password, async (err) => {
                         if (settled) return;
                         try {
@@ -308,7 +387,7 @@ const login = async (username, password, isPwa) => {
                             await mergeSubstituteGroups(username, groups);
 
                             const lowerUsername = username.toLowerCase();
-                            const token = jwt.sign({ username: lowerUsername, groups: groups }, SECRET_KEY, { expiresIn: ACCESS_TOKEN_EXPIRY });
+                            const token = jwt.sign({ username: lowerUsername, groups: groups }, SECRET_KEY, { algorithm: JWT_ALGORITHM, expiresIn: ACCESS_TOKEN_EXPIRY });
                             const result = { token, user: { username: lowerUsername, groups: groups } };
                             if (isPwa) result.refreshToken = generateRefreshToken(lowerUsername, groups);
                             finish(result);
@@ -340,7 +419,7 @@ const verifyToken = (req, res, next) => {
         return res.status(401).json({ message: 'Invalid token format' });
     }
 
-    jwt.verify(parts[1], SECRET_KEY, (err, decoded) => {
+    jwt.verify(parts[1], SECRET_KEY, { algorithms: [JWT_ALGORITHM] }, (err, decoded) => {
         if (err) return res.status(401).json({ message: 'Failed to authenticate token' });
         if (decoded && decoded.username) {
             decoded.username = decoded.username.toLowerCase();
@@ -719,12 +798,13 @@ const getUser = async (username) => {
 
 const generateRefreshToken = (username, groups) => {
     const lowerUsername = (username || '').toLowerCase();
-    return jwt.sign({ username: lowerUsername, groups, type: 'refresh' }, REFRESH_SECRET_KEY, { expiresIn: REFRESH_TOKEN_EXPIRY });
+    return jwt.sign({ username: lowerUsername, groups, type: 'refresh' }, REFRESH_SECRET_KEY, { algorithm: JWT_ALGORITHM, expiresIn: REFRESH_TOKEN_EXPIRY });
 };
 
 const refreshAccessToken = async (refreshToken) => {
     try {
-        const decoded = jwt.verify(refreshToken, REFRESH_SECRET_KEY);
+        if (typeof refreshToken !== 'string' || !refreshToken) return null;
+        const decoded = jwt.verify(refreshToken, REFRESH_SECRET_KEY, { algorithms: [JWT_ALGORITHM] });
         if (decoded.type !== 'refresh') {
             console.log('[Auth] Token is not a refresh token');
             return null;
@@ -735,7 +815,7 @@ const refreshAccessToken = async (refreshToken) => {
         const newAccessToken = jwt.sign(
             { username: lowerUsername, groups },
             SECRET_KEY,
-            { expiresIn: ACCESS_TOKEN_EXPIRY }
+            { algorithm: JWT_ALGORITHM, expiresIn: ACCESS_TOKEN_EXPIRY }
         );
         return { token: newAccessToken, user: { username: lowerUsername, groups } };
     } catch (err) {
@@ -749,7 +829,7 @@ const extendAccessToken = (username, groups) => {
     const token = jwt.sign(
         { username: lowerUsername, groups: groups },
         SECRET_KEY,
-        { expiresIn: ACCESS_TOKEN_EXPIRY }
+        { algorithm: JWT_ALGORITHM, expiresIn: ACCESS_TOKEN_EXPIRY }
     );
     return { token, user: { username: lowerUsername, groups } };
 };
@@ -838,4 +918,18 @@ const updateUserSettings = async (username, newSettings) => {
     }
 };
 
-module.exports = { login, verifyToken, getUsers, getGroups, getUser, isDevMode, getUserSettings, updateUserSettings, normalizeNotificationUri, refreshAccessToken, extendAccessToken, generateRefreshToken };
+module.exports = {
+    login,
+    verifyToken,
+    getUsers,
+    getGroups,
+    getUser,
+    isDevMode,
+    getUserSettings,
+    updateUserSettings,
+    normalizeNotificationUri,
+    refreshAccessToken,
+    extendAccessToken,
+    generateRefreshToken,
+    ...(process.env.NODE_ENV === 'test' ? { _testSecrets: { SECRET_KEY, REFRESH_SECRET_KEY } } : {})
+};

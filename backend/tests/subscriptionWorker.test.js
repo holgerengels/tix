@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const { clearDatabase, closeDatabase } = require('./setup');
 const Subscription = require('../src/models/subscription');
 const Ticket = require('../src/models/ticket');
+const User = require('../src/models/user');
 const { updateUserSettings } = require('../src/auth');
 const { runSubscriptionCheck } = require('../src/subscriptionWorker');
 const { getTestNotifications, clearTestNotifications } = require('../src/publisher');
@@ -16,6 +17,8 @@ beforeAll(async () => {
     loadBots();
 
     await updateUserSettings('testuser', { notificationUri: 'test:testuser@local' });
+    await User.updateOne({ username: 'testuser' }, { $set: { groups: ['Netzwerkteam'] } });
+    await updateUserSettings('lehrer1', { notificationUri: 'test:lehrer1@local' });
 });
 
 beforeEach(async () => {
@@ -102,5 +105,28 @@ describe('SubscriptionWorker - only notify on newly added tickets', () => {
         expect(notifs.length).toBe(1);
         expect(notifs[0].message).toContain('IT-1');
         clearTestNotifications();
+    });
+
+    it('should NOT notify a user about confidential tickets they are not allowed to read (C-05)', async () => {
+        // lehrer1 subscribes to all Krankmeldungen without assignmentType
+        await Subscription.create({
+            userId: 'lehrer1',
+            name: 'Alle Krankmeldungen',
+            filter: { type: ['Krankmeldung'] },
+            lastMatchingTickets: []
+        });
+
+        // Another user (lehrer2) creates a Krankmeldung; lehrer1 is neither creator nor Schulleitung/Vertretungsplanung
+        await Ticket.create({
+            id: 'KRM-99',
+            type: 'Krankmeldung',
+            title: 'Sabine Keller (selbst)',
+            state: 'offen.neu',
+            creator: 'lehrer2'
+        });
+
+        await runSubscriptionCheck();
+        const notifs = getTestNotifications();
+        expect(notifs.filter(n => n.targetUser === 'lehrer1')).toHaveLength(0);
     });
 });

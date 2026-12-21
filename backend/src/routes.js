@@ -42,10 +42,111 @@ const findReopenAction = (ticket) => {
 };
 
 // Fields that must never be taken over from the client payload when creating a ticket.
-const PROTECTED_CREATE_FIELDS = ['_id', '__v', 'links', 'starredBy', 'updated', 'summary', 'reopenOf', 'subTickets', 'relatedTickets'];
+const PROTECTED_CREATE_FIELDS = [
+    '_id', '__v', 'id', 'type', 'state', 'creator', 'created', 'updated',
+    'links', 'starredBy', 'summary', 'reopenOf', 'subTickets', 'relatedTickets',
+    '__proto__', 'constructor', 'prototype'
+];
+// System/relation fields that must never be overwritten via action formData.
+const PROTECTED_ACTION_FIELDS = new Set([
+    '_id', '__v', 'id', 'type', 'state', 'creator', 'created', 'updated',
+    'summary', 'links', 'starredBy', 'parentTicket', 'subTickets', 'relatedTickets',
+    '__proto__', 'constructor', 'prototype'
+]);
 // Additional fields that are not copied into a reopened ticket (re-triage, fresh hierarchy).
 // Keep in sync with REOPEN_EXCLUDED_FIELDS in frontend/src/views/NewTicketView.vue.
 const REOPEN_EXCLUDED_FIELDS = ['state', 'assignee', 'assigned', 'parentTicket'];
+
+/**
+ * Verifies that any newly attached GridFS fileIds in `newAttachments` (i.e. not already
+ * present on `existingAttachments`) actually exist in GridFS and were uploaded by `user`
+ * (or `user` is Administration). Prevents IDOR/hijacking of foreign attachments.
+ */
+async function verifyAttachmentOwnership(newAttachments, existingAttachments, user) {
+    if (newAttachments === undefined || newAttachments === null) return true;
+    if (!Array.isArray(newAttachments)) return false;
+
+    const existingIds = new Set(
+        (Array.isArray(existingAttachments) ? existingAttachments : [])
+            .map(a => (a && a.fileId ? String(a.fileId) : null))
+            .filter(Boolean)
+    );
+
+    const addedIds = [];
+    for (const item of newAttachments) {
+        if (!item || typeof item !== 'object' || typeof item.fileId !== 'string' || !item.fileId) {
+            return false;
+        }
+        if (!existingIds.has(item.fileId)) {
+            addedIds.push(item.fileId);
+        }
+    }
+
+    if (addedIds.length === 0) return true;
+    if (workflowEngine.isAdmin(user.groups)) return true;
+
+    const filesCollection = mongoose.connection.db?.collection('attachments.files');
+    if (!filesCollection) return false;
+
+    const uniqueAddedIds = [...new Set(addedIds)];
+    const objectIds = [];
+    for (const id of uniqueAddedIds) {
+        if (!mongoose.isValidObjectId(id)) return false;
+        objectIds.push(new mongoose.Types.ObjectId(id));
+    }
+
+    const files = await filesCollection.find(
+        { _id: { $in: objectIds } },
+        { projection: { _id: 1, 'metadata.uploadedBy': 1 } }
+    ).toArray();
+
+    if (files.length !== uniqueAddedIds.length) return false;
+    const username = (user.username || '').toLowerCase();
+    return files.every(f => (f.metadata?.uploadedBy || '').toLowerCase() === username);
+}
+
+function sanitizeSubscriptionFilter(rawFilter) {
+    if (!rawFilter || typeof rawFilter !== 'object' || Array.isArray(rawFilter)) {
+        return null;
+    }
+    const clean = {};
+    const toStringOrArray = (val) => {
+        if (typeof val === 'string') return val;
+        if (Array.isArray(val) && val.every(v => typeof v === 'string')) return val;
+        return null;
+    };
+
+    if (rawFilter.type !== undefined) {
+        const v = toStringOrArray(rawFilter.type);
+        if (v === null) return null;
+        clean.type = v;
+    }
+    if (rawFilter.states !== undefined) {
+        const v = toStringOrArray(rawFilter.states);
+        if (v === null) return null;
+        clean.states = Array.isArray(v) ? v : [v];
+    }
+    if (rawFilter.badges !== undefined) {
+        const v = toStringOrArray(rawFilter.badges);
+        if (v === null) return null;
+        clean.badges = Array.isArray(v) ? v : [v];
+    }
+    if (rawFilter.creator !== undefined) {
+        if (typeof rawFilter.creator !== 'string') return null;
+        clean.creator = rawFilter.creator;
+    }
+    if (rawFilter.assignee !== undefined) {
+        if (typeof rawFilter.assignee !== 'string') return null;
+        clean.assignee = rawFilter.assignee;
+    }
+    if (rawFilter.assignmentType !== undefined) {
+        if (rawFilter.assignmentType !== 'personal' && rawFilter.assignmentType !== 'group' && rawFilter.assignmentType !== '') {
+            return null;
+        }
+        if (rawFilter.assignmentType) clean.assignmentType = rawFilter.assignmentType;
+    }
+    return clean;
+}
 
 /**
  * Attaches `relatedTickets` to each ticket (plain objects):
@@ -81,7 +182,10 @@ const attachRelatedTickets = async (tickets, ticketIds) => {
 
 // Auth
 router.post('/login', async (req, res) => {
-    const { username, password, isPwa } = req.body;
+    const { username, password, isPwa } = req.body || {};
+    if (typeof username !== 'string' || typeof password !== 'string' || !username.trim() || password.length === 0) {
+        return res.status(401).json({ message: 'Invalid credentials' });
+    }
     try {
         const result = await login(username, password, isPwa);
         if (result) res.json(result);
@@ -369,11 +473,15 @@ router.get('/tickets', verifyToken, async (req, res) => {
             baseQuery.$or = accessOr;
         }
 
-    } else if (filter === 'admin' && user.groups.includes('Administration')) {
+    } else if (filter === 'admin') {
+        if (!user.groups.includes('Administration')) {
+            return res.status(403).json({ message: 'Admin access required' });
+        }
         // Dedicated admin filter bypasses workflow restrictions entirely
         if (baseQuery.$or) delete baseQuery.$or;
 
-    } else if (filter === 'all' || !filter) {
+    } else {
+        // Default ('all', empty, or any unknown filter value): strictly enforce read access control
         if (user.groups.includes('Administration')) {
             // Administrators have global read access to all tickets
         } else {
@@ -573,26 +681,18 @@ router.get('/tickets', verifyToken, async (req, res) => {
     }
 
     if (sensitiveFilters.length > 0) {
-        if (finalQuery.$or) {
-            // Need to wrap: ($or conditions) AND (filter1) AND (filter2)
-            finalQuery = {
-                $and: [
-                    { $or: finalQuery.$or },
-                    ...sensitiveFilters
-                ]
-            };
-        } else {
-            // Just merge into top level
-            // Note: 'creator' collision possible if baseQuery used it. 
-            // But baseQuery only used it in direct assignment, not $or usually for 'my'.
-            // For 'my', baseQuery.creator is set. If filter.creator is also set, 
-            // we should technically $and them.
-
+        if (Object.keys(baseQuery).length > 0) {
             finalQuery = {
                 $and: [
                     baseQuery,
                     ...sensitiveFilters
                 ]
+            };
+        } else if (sensitiveFilters.length === 1) {
+            finalQuery = sensitiveFilters[0];
+        } else {
+            finalQuery = {
+                $and: sensitiveFilters
             };
         }
     }
@@ -629,15 +729,23 @@ router.get('/tickets', verifyToken, async (req, res) => {
 
 router.post('/tickets', verifyToken, async (req, res) => {
     try {
-        const type = req.body.typ || req.body.type;
+        const type = typeof req.body.type === 'string' && req.body.type.trim()
+            ? req.body.type
+            : (typeof req.body.typ === 'string' && req.body.typ.trim() ? req.body.typ : '');
 
         const wf = workflowEngine.getWorkflowForType(type);
+        if (!wf) {
+            return res.status(400).json({ message: 'Invalid or unknown ticket type' });
+        }
 
         // Reopen: the new ticket is a copy of a closed predecessor. Permission is granted
         // by the predecessor's `reopen` action instead of the generic `create` access.
         let predecessor = null;
         let reopenAction = null;
         if (req.body.reopenOf) {
+            if (typeof req.body.reopenOf !== 'string') {
+                return res.status(400).json({ message: 'Invalid reopenOf parameter' });
+            }
             predecessor = await Ticket.findOne({ id: req.body.reopenOf });
             if (!predecessor) {
                 return res.status(400).json({ message: 'Ticket to reopen not found' });
@@ -655,22 +763,23 @@ router.post('/tickets', verifyToken, async (req, res) => {
         }
 
         // Access Control
-        if (!reopenAction && wf && !workflowEngine.canCreate(type, req.user.groups || [])) {
+        if (!reopenAction && !workflowEngine.canCreate(type, req.user.groups || [])) {
             return res.status(403).json({ message: 'Not authorized to create tickets of this type' });
         }
 
         // Validation
-        if (wf) {
-            const { validateTicket } = require('./validation');
-            const validationResult = await validateTicket(req.body, wf, null, req.user, 'create');
-            if (!validationResult.isValid) {
-                return res.status(400).json({
-                    message: `Validation failed: ${validationResult.errors.join(', ')}`
-                });
-            }
+        const { validateTicket } = require('./validation');
+        const validationResult = await validateTicket(req.body, wf, null, req.user, 'create');
+        if (!validationResult.isValid) {
+            return res.status(400).json({
+                message: `Validation failed: ${validationResult.errors.join(', ')}`
+            });
         }
 
         if (req.body.parentTicket && !reopenAction) {
+            if (typeof req.body.parentTicket !== 'string') {
+                return res.status(400).json({ message: 'Invalid parentTicket parameter' });
+            }
             const parent = await Ticket.findOne({ id: req.body.parentTicket });
             if (!parent) {
                 return res.status(400).json({ message: 'Parent ticket not found' });
@@ -693,11 +802,19 @@ router.post('/tickets', verifyToken, async (req, res) => {
         PROTECTED_CREATE_FIELDS.forEach(f => delete body[f]);
         if (reopenAction) REOPEN_EXCLUDED_FIELDS.forEach(f => delete body[f]);
 
+        if (body.attachments !== undefined) {
+            const existingAttachments = predecessor ? predecessor.attachments : [];
+            const attachmentsAllowed = await verifyAttachmentOwnership(body.attachments, existingAttachments, req.user);
+            if (!attachmentsAllowed) {
+                return res.status(403).json({ message: 'Not authorized to attach one or more specified files' });
+            }
+        }
+
         const ticketData = {
+            ...body,
             type: type,
             title: body.titel || body.title,
             description: body.beschreibung || body.description,
-            ...body,
             creator: req.user.username,
             created: new Date(),
             state: 'offen.neu'
@@ -951,13 +1068,24 @@ router.post('/tickets/:id/action', verifyToken, async (req, res) => {
             scriptToRun = action.script;
         }
 
-        if (formData) {
-            // Response-only / relation fields must not be written back through action forms
-            const NON_FORM_FIELDS = ['subTickets', 'relatedTickets', 'links'];
-            Object.keys(formData).filter(key => !NON_FORM_FIELDS.includes(key)).forEach(key => {
-                ticket.set(key, formData[key]);
-                ticket.markModified(key);
-            });
+        if (formData && typeof formData === 'object' && !Array.isArray(formData)) {
+            if (Object.prototype.hasOwnProperty.call(formData, 'attachments')) {
+                const attachmentsAllowed = await verifyAttachmentOwnership(
+                    formData.attachments,
+                    ticket.get('attachments'),
+                    req.user
+                );
+                if (!attachmentsAllowed) {
+                    return res.status(403).json({ message: 'Not authorized to attach one or more specified files' });
+                }
+            }
+
+            Object.keys(formData)
+                .filter(key => !PROTECTED_ACTION_FIELDS.has(key))
+                .forEach(key => {
+                    ticket.set(key, formData[key]);
+                    ticket.markModified(key);
+                });
         }
 
         // Execute Script
@@ -1548,16 +1676,21 @@ router.get('/settings/subscriptions', verifyToken, async (req, res) => {
 // Create a new subscription
 router.post('/settings/subscriptions', verifyToken, async (req, res) => {
     try {
-        const { name, filter } = req.body;
-        if (!name || !filter) {
+        const { name, filter } = req.body || {};
+        if (typeof name !== 'string' || !name.trim() || !filter) {
             return res.status(400).json({ message: 'Name and filter are required' });
+        }
+
+        const sanitizedFilter = sanitizeSubscriptionFilter(filter);
+        if (!sanitizedFilter) {
+            return res.status(400).json({ message: 'Invalid subscription filter' });
         }
 
         const username = req.user.username.toLowerCase();
         const newSubscription = new Subscription({
             userId: username,
-            name: name,
-            filter: filter,
+            name: name.trim(),
+            filter: sanitizedFilter,
             lastMatchingTickets: [] // Initial empty state
         });
 

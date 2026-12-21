@@ -22,8 +22,10 @@ coverage/
 # configuration overrides
 config/settings.json
 config/vapid.json
+config/jwt.json
 deploy/config/settings.json
 deploy/config/vapid.json
+deploy/config/jwt.json
 
 # OS / misc
 .DS_Store

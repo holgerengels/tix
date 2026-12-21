@@ -251,4 +251,13 @@ describe('auth.getUsers & auth.getGroups in LDAP mode (devmode: false)', () => {
             nowSpy.mockRestore();
         }
     });
+
+    it('rejects empty or non-string passwords in LDAP mode without attempting LDAP bind (C-01)', async () => {
+        expect(await auth.login('netz1', '')).toBeNull();
+        expect(await auth.login('netz1', null)).toBeNull();
+        expect(await auth.login('netz1', undefined)).toBeNull();
+        expect(await auth.login('', 'secret')).toBeNull();
+        expect(await auth.login('   ', 'secret')).toBeNull();
+        expect(mockBind).not.toHaveBeenCalled();
+    });
 });

@@ -1,25 +1,36 @@
 const Subscription = require('./models/subscription');
 const Ticket = require('./models/ticket');
+const User = require('./models/user');
 const { sendMail, nextcloud, getTestNotifications, sendPush, sendTest } = require('./publisher');
 const { getUserSettings, getUsers } = require('./auth');
 const workflowEngine = require('./workflow');
 const mongoose = require('mongoose');
 
+const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 // Helper to translate frontend-style filter objects into MongoDB queries
 // Analogous to how ListView prepares queries or how routes.js handles it.
 function buildQueryFromFilter(filter) {
     let query = {};
-    if (!filter) return query;
+    if (!filter || typeof filter !== 'object' || Array.isArray(filter)) return query;
 
-    // Type filter
-    if (filter.type && filter.type.length > 0) {
-        query.type = Array.isArray(filter.type) ? { $in: filter.type } : filter.type;
+    // Type filter (strictly strings only, prevents NoSQL operator injection)
+    if (filter.type) {
+        const types = Array.isArray(filter.type)
+            ? filter.type.filter(t => typeof t === 'string' && t.length > 0)
+            : (typeof filter.type === 'string' && filter.type.length > 0 ? [filter.type] : []);
+        if (types.length === 1) {
+            query.type = types[0];
+        } else if (types.length > 1) {
+            query.type = { $in: types };
+        }
     }
 
     // State filter (handles regexes / startsWith from frontend "offen", "geschlossen")
-    if (filter.states && filter.states.length > 0) {
+    if (Array.isArray(filter.states) && filter.states.length > 0) {
         let stateConditions = [];
         filter.states.forEach(stateGroup => {
+            if (typeof stateGroup !== 'string' || !stateGroup) return;
             if (stateGroup === 'offen' || stateGroup === 'geschlossen') {
                 stateConditions.push({ state: { $regex: `^${stateGroup}` } });
             } else {
@@ -32,14 +43,19 @@ function buildQueryFromFilter(filter) {
     }
 
     // Additional fields like badges
-    if (filter.badges && filter.badges.length > 0) {
-        // Assume all selected badges must be present (or any, depending on frontend logic)
-        // ListView does $in, meaning OR logic for badges
-        query.badges = { $in: filter.badges };
+    if (Array.isArray(filter.badges) && filter.badges.length > 0) {
+        const badges = filter.badges.filter(b => typeof b === 'string' && b.length > 0);
+        if (badges.length > 0) {
+            query.badges = { $in: badges };
+        }
     }
 
-    if (filter.creator) {
-        query.creator = { $regex: filter.creator, $options: 'i' };
+    if (typeof filter.creator === 'string' && filter.creator.length > 0) {
+        query.creator = { $regex: escapeRegex(filter.creator), $options: 'i' };
+    }
+
+    if (typeof filter.assignee === 'string' && filter.assignee.length > 0) {
+        query.assignee = filter.assignee.toLowerCase();
     }
 
     return query;
@@ -67,18 +83,52 @@ async function runSubscriptionCheck() {
         const subscriptions = await Subscription.find({});
         const users = await getUsers();
         const allWorkflows = workflowEngine.getWorkflows();
+        const usersWithSubstitutes = await User.find(
+            { substitutedBy: { $exists: true, $ne: [] } },
+            { groups: 1, substitutedBy: 1 }
+        ).lean();
 
         for (const sub of subscriptions) {
-            const query = buildQueryFromFilter(sub.filter);
+            const subUserLower = (sub.userId || '').toLowerCase();
+            const user = users.find(u => (u.username || '').toLowerCase() === subUserLower);
+            const userGroups = [...(user && Array.isArray(user.groups) ? user.groups : [])];
+
+            // Include non-Admin substitute groups, consistent with auth.mergeSubstituteGroups
+            for (const substituted of usersWithSubstitutes) {
+                if ((substituted.substitutedBy || []).some(s => String(s).toLowerCase() === subUserLower)) {
+                    for (const g of (substituted.groups || [])) {
+                        if (g !== 'Administration' && !userGroups.includes(g)) {
+                            userGroups.push(g);
+                        }
+                    }
+                }
+            }
+
+            const filterQuery = buildQueryFromFilter(sub.filter);
+            const queryClauses = [];
+            if (Object.keys(filterQuery).length > 0) {
+                queryClauses.push(filterQuery);
+            }
+
+            // Always enforce ticket read access control (prevents leaking confidential tickets via arbitrary subscriptions)
+            if (!workflowEngine.isAdmin(userGroups)) {
+                const readableTypes = Object.values(allWorkflows)
+                    .filter(wf => workflowEngine.canRead(wf.type, userGroups))
+                    .map(wf => wf.type);
+
+                const accessOr = [];
+                if (readableTypes.length > 0) {
+                    accessOr.push({ type: { $in: readableTypes } });
+                }
+                accessOr.push({ creator: subUserLower });
+                accessOr.push({ assignee: subUserLower });
+                queryClauses.push({ $or: accessOr });
+            }
 
             // Inject assignment filter logic
-            if (sub.filter.assignmentType) {
-                const subUserLower = (sub.userId || '').toLowerCase();
-                const user = users.find(u => (u.username || '').toLowerCase() === subUserLower);
-                const userGroups = user ? user.groups : [];
-
+            if (sub.filter && sub.filter.assignmentType) {
                 if (sub.filter.assignmentType === 'personal') {
-                    query.assignee = subUserLower;
+                    queryClauses.push({ assignee: subUserLower });
                 } else if (sub.filter.assignmentType === 'group') {
                     const conditions = [];
 
@@ -111,18 +161,17 @@ async function runSubscriptionCheck() {
                     });
 
                     if (conditions.length > 0) {
-                        if (query.$or) {
-                            query.$and = [{ $or: query.$or }, { $or: conditions }];
-                            delete query.$or;
-                        } else {
-                            query.$or = conditions;
-                        }
+                        queryClauses.push({ $or: conditions });
                     } else {
                         // User has no group assignments matching this filter
-                        query.assignee = subUserLower;
+                        queryClauses.push({ assignee: subUserLower });
                     }
                 }
             }
+
+            const query = queryClauses.length === 0
+                ? {}
+                : (queryClauses.length === 1 ? queryClauses[0] : { $and: queryClauses });
 
             // Fetch matching tickets
             console.log(`[SubscriptionWorker] Query for ${sub.userId} / ${sub.name}:`, JSON.stringify(query));

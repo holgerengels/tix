@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 
 const configDir = path.join(__dirname);
-const files = fs.readdirSync(configDir).filter(f => f.endsWith('.json') && f !== 'settings.json' && f !== 'default.json' && f !== 'vapid.json');
+const files = fs.readdirSync(configDir).filter(f => f.endsWith('.json') && f !== 'settings.json' && f !== 'default.json' && f !== 'vapid.json' && f !== 'jwt.json');
 
 const report = [];
 

@@ -1,8 +1,5 @@
 const mongoose = require('mongoose');
-const jwt = require('jsonwebtoken');
-
-// Load env or defaults
-const SECRET_KEY = 'supersecretkey'; // Same as in auth.js
+const { extendAccessToken } = require('../src/auth');
 
 jest.mock('../src/ki', () => ({
     askKI: jest.fn(async (prompt) => {
@@ -14,9 +11,9 @@ jest.mock('../src/ki', () => ({
     getClient: jest.fn(async () => ({}))
 }));
 
-// Mock tokens based on auth.js MOCK_USERS
+// Mock tokens based on auth.js MOCK_USERS (signed with auth.js runtime secret)
 const generateToken = (username, groups) => {
-    return jwt.sign({ username: (username || '').toLowerCase(), groups }, SECRET_KEY, { expiresIn: '8h' });
+    return extendAccessToken(username, groups).token;
 };
 
 const getTokens = () => {
