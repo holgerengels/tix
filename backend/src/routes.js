@@ -13,7 +13,7 @@ const mongoose = require('mongoose');
 const crypto = require('crypto');
 const vm = require('vm');
 const { runBotsForTicket } = require('./bots');
-const { evaluateTemplate, computeSummary, sanitizeSingleLine, sanitizeTicketInput, filterWritableFields, getBackendDisplayName, seedUserDisplayName } = require('./validation');
+const { evaluateTemplate, computeSummary, sanitizeSingleLine, sanitizeTicketInput, mergeWorkflowFields, filterWritableFields, getBackendDisplayName, seedUserDisplayName } = require('./validation');
 const { createRateLimiter } = require('./utils/rateLimit');
 
 const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -498,8 +498,10 @@ router.get('/config/:type/doc', verifyToken, async (req, res) => {
 
 // Tickets
 router.get('/tickets', verifyToken, async (req, res) => {
+    try {
     const { filter, type, status, action, creator, assignee, dateFrom, dateTo, badge, assignmentType, search } = req.query; // 'my', 'assigned', 'all' AND granular filters
     const user = req.user;
+    const userGroups = user.groups || [];
 
     let baseQuery = {};
 
@@ -512,33 +514,24 @@ router.get('/tickets', verifyToken, async (req, res) => {
         Object.values(allWorkflows).forEach(wf => {
             if (wf.workflow) {
                 wf.workflow.forEach(state => {
-                    const releavantActions = (state.actions || []).filter(action => {
-                        if (action.optional) return false;
-
-                        const hasGroupAccess = action.groups.some(g => user.groups.includes(g));
-                        const hasCreatorAccess = action.groups.includes('@creator');
-                        const hasAssigneeAccess = action.groups.includes('@assignee');
+                    const releavantActions = (state.actions || []).filter(act => {
+                        if (act.optional) return false;
+                        const groups = act.groups || [];
+                        const hasGroupAccess = groups.some(g => userGroups.includes(g));
+                        const hasCreatorAccess = groups.includes('@creator');
+                        const hasAssigneeAccess = groups.includes('@assignee');
                         return hasGroupAccess || hasCreatorAccess || hasAssigneeAccess;
                     });
 
                     if (releavantActions.length > 0) {
                         const condition = { type: wf.type, state: { $in: state.states } };
-                        // Note: Complex logic for dynamic assignee/creator checks in $or is hard, 
-                        // so we simplify to: If user likely has access, we include the type/state.
-                        // Ideally we would check per-ticket who is creator/assignee, 
-                        // but for 'assigned' view, usually we look for tickets waiting for *my group* or *me specifically*.
-
-                        // For generic group access:
-                        if (releavantActions.some(a => a.groups.some(g => user.groups.includes(g)))) {
+                        if (releavantActions.some(a => (a.groups || []).some(g => userGroups.includes(g)))) {
                             conditions.push(condition);
                         }
-                        // For specific user access (creator/assignee), strictly we need $or inside:
-                        // but MongoDB query construction gets deep. 
-                        // Let's assume for 'assigned' we rely mostly on group or direct assignment.
-                        else if (releavantActions.some(a => a.groups.includes('@assignee'))) {
+                        else if (releavantActions.some(a => (a.groups || []).includes('@assignee'))) {
                             conditions.push({ ...condition, assignee: user.username });
                         }
-                        else if (releavantActions.some(a => a.groups.includes('@creator'))) {
+                        else if (releavantActions.some(a => (a.groups || []).includes('@creator'))) {
                             conditions.push({ ...condition, creator: user.username });
                         }
                     }
@@ -551,11 +544,11 @@ router.get('/tickets', verifyToken, async (req, res) => {
 
     } else if (filter === 'starred') {
         baseQuery.starredBy = user.username;
-        if (!user.groups.includes('Administration')) {
+        if (!userGroups.includes('Administration')) {
             const conditions = [];
             const allWorkflows = workflowEngine.getWorkflows();
             Object.values(allWorkflows).forEach(wf => {
-                if (workflowEngine.canRead(wf.type, user.groups)) {
+                if (workflowEngine.canRead(wf.type, userGroups)) {
                     conditions.push({ type: wf.type });
                 }
             });
@@ -570,7 +563,7 @@ router.get('/tickets', verifyToken, async (req, res) => {
         }
 
     } else if (filter === 'admin') {
-        if (!user.groups.includes('Administration')) {
+        if (!userGroups.includes('Administration')) {
             return res.status(403).json({ message: 'Admin access required' });
         }
         // Dedicated admin filter bypasses workflow restrictions entirely
@@ -578,13 +571,13 @@ router.get('/tickets', verifyToken, async (req, res) => {
 
     } else {
         // Default ('all', empty, or any unknown filter value): strictly enforce read access control
-        if (user.groups.includes('Administration')) {
+        if (userGroups.includes('Administration')) {
             // Administrators have global read access to all tickets
         } else {
             const conditions = [];
             const allWorkflows = workflowEngine.getWorkflows();
             Object.values(allWorkflows).forEach(wf => {
-                if (workflowEngine.canRead(wf.type, user.groups)) {
+                if (workflowEngine.canRead(wf.type, userGroups)) {
                     conditions.push({ type: wf.type });
                 }
             });
@@ -809,8 +802,7 @@ router.get('/tickets', verifyToken, async (req, res) => {
         }
     }
 
-    try {
-        const docTickets = await Ticket.find(finalQuery).sort({ created: -1 }).limit(200);
+    const docTickets = await Ticket.find(finalQuery).sort({ created: -1 }).limit(200);
         const tickets = docTickets.map(t => t.toObject());
 
         // Load subtickets efficiently (filter details by read permission - M15)
@@ -1089,6 +1081,11 @@ router.post('/tickets/:id/action', verifyToken, async (req, res) => {
                 return res.status(400).json({ message: `Aktion '${actionName}' ist im aktuellen Status (${ticket.state}) nicht verfügbar.` });
             }
 
+            // N24: Closed tickets (geschlossen.*) are final and cannot be edited (use reopen instead)
+            if (isClosedState(ticket.state)) {
+                return res.status(409).json({ message: 'Geschlossene Tickets können nicht bearbeitet werden.' });
+            }
+
             const { canEdit } = require('./workflow');
             if (canEdit(ticket.type, req.user.groups)) {
                 action = {
@@ -1278,10 +1275,21 @@ router.post('/tickets/:id/action', verifyToken, async (req, res) => {
             }
         }
 
-        // Validate modified ticket
+        // Validate modified ticket (including formDef fields and validations - H3-Rest).
+        // Only apply field-value allowlists / H5 to fields actually modified by this action.
         const currentWf = workflowEngine.getWorkflowForType(ticket.type) || wf;
+        const mergedActionFields = formDef?.fields
+            ? Array.from(mergeWorkflowFields(currentWf, formDef.fields).values())
+            : null;
+        const effectiveWf = Array.isArray(formDef?.validations) && formDef.validations.length > 0
+            ? { ...currentWf, validations: [...(currentWf.validations || []), ...formDef.validations] }
+            : currentWf;
+        const afterObj = ticket.toObject();
+        const modifiedFields = new Set(
+            Object.keys(afterObj).filter(k => JSON.stringify(afterObj[k]) !== JSON.stringify(dataBefore[k]))
+        );
         const { validateTicket } = require('./validation');
-        const validationResult = await validateTicket(ticket.toObject(), currentWf, null, req.user, actionName);
+        const validationResult = await validateTicket(afterObj, effectiveWf, mergedActionFields, req.user, actionName, { modifiedFields });
         if (!validationResult.isValid) {
             return res.status(400).json({
                 message: `Validation failed: ${validationResult.errors.join(', ')}`
@@ -1583,12 +1591,13 @@ router.get('/logs', verifyToken, async (req, res) => {
         }
 
         let finalTicketQuery;
-        if (user.groups.includes('Administration')) {
+        const logUserGroups = user.groups || [];
+        if (logUserGroups.includes('Administration')) {
             finalTicketQuery = ticketBaseQuery;
         } else {
             const accessOr = [];
             Object.values(wfConfig).forEach(wf => {
-                if (workflowEngine.canRead(wf.type, user.groups)) {
+                if (workflowEngine.canRead(wf.type, logUserGroups)) {
                     accessOr.push({ type: wf.type });
                 }
             });
@@ -1915,8 +1924,12 @@ router.get('/settings/subscriptions', verifyToken, async (req, res) => {
 router.post('/settings/subscriptions', verifyToken, async (req, res) => {
     try {
         const { name, filter } = req.body || {};
-        if (typeof name !== 'string' || !name.trim() || !filter) {
+        const cleanName = typeof name === 'string' ? sanitizeSingleLine(name) : '';
+        if (!cleanName || !filter) {
             return res.status(400).json({ message: 'Name and filter are required' });
+        }
+        if (cleanName.length > 100) {
+            return res.status(400).json({ message: 'Abonnement-Name darf maximal 100 Zeichen lang sein.' });
         }
 
         const sanitizedFilter = sanitizeSubscriptionFilter(filter);
@@ -1925,9 +1938,14 @@ router.post('/settings/subscriptions', verifyToken, async (req, res) => {
         }
 
         const username = req.user.username.toLowerCase();
+        const existingCount = await Subscription.countDocuments({ userId: username });
+        if (existingCount >= 25) {
+            return res.status(400).json({ message: 'Maximale Anzahl von 25 Abonnements erreicht.' });
+        }
+
         const newSubscription = new Subscription({
             userId: username,
-            name: name.trim(),
+            name: cleanName,
             filter: sanitizedFilter,
             lastMatchingTickets: [] // Initial empty state
         });

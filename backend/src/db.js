@@ -1,12 +1,27 @@
 const mongoose = require('mongoose');
 const { settings } = require('./settings');
 
+function toTestMongoUri(uri) {
+    const raw = typeof uri === 'string' && uri.trim()
+        ? uri.trim()
+        : 'mongodb://admin:password@localhost:27017/tickets?authSource=admin';
+    const qIdx = raw.indexOf('?');
+    const base = qIdx === -1 ? raw : raw.slice(0, qIdx);
+    const query = qIdx === -1 ? '' : raw.slice(qIdx);
+    const match = base.match(/^((?:mongodb(?:\+srv)?:\/\/)[^/]+)(?:\/(.*))?$/);
+    if (!match) return raw;
+    const prefix = match[1];
+    const dbName = (match[2] || 'tickets').replace(/\/+$/, '') || 'tickets';
+    const testDbName = dbName.endsWith('_test') ? dbName : `${dbName}_test`;
+    return `${prefix}/${testDbName}${query}`;
+}
+
 let MONGO_URI = settings.database && settings.database.url
     ? settings.database.url
     : 'mongodb://admin:password@localhost:27017/tickets?authSource=admin';
 
 if (process.env.NODE_ENV === 'test') {
-    MONGO_URI = MONGO_URI.replace('/tickets?', '/tickets_test?');
+    MONGO_URI = toTestMongoUri(MONGO_URI);
 }
 
 const connectDB = async () => {
@@ -30,4 +45,5 @@ const connectDB = async () => {
     }
 };
 
+connectDB.toTestMongoUri = toTestMongoUri;
 module.exports = connectDB;

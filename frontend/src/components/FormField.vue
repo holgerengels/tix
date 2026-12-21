@@ -210,6 +210,7 @@
         v-else-if="field.type === 'Attachments'"
         :readonly="field.readonly === true"
         :label="field.label"
+        :ticketId="context?._id ? String(context._id) : ''"
         :modelValue="modelValue || []"
         @update:modelValue="updateValue"
       />

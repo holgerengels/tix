@@ -34,7 +34,7 @@
         <div slot="header" style="display: flex; flex-direction: column; width: 100%; gap: 0.5rem;">
             <div style="display: flex; justify-content: space-between; align-items: flex-start; width: 100%;">
                 <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 1ch;">
-                    <wa-tag v-if="ticket.parentTicket" variant="brand" size="small" style="cursor: pointer;" @click="router.push(`/tickets/${ticket.parentTicket}/view`)">
+                    <wa-tag v-if="ticket.parentTicket" variant="brand" size="small" style="cursor: pointer;" @click="router.push(`/tickets/${encodeURIComponent(ticket.parentTicket)}/view`)">
                         ⮤ {{ ticket.parentTicket }}
                     </wa-tag>
                     
@@ -85,7 +85,7 @@
                     </h3>
                     
                     <template v-if="ticket.subTickets && ticket.subTickets.length > 0">
-                        <wa-tag v-for="sub in ticket.subTickets" :key="sub.id" variant="brand" size="small" style="cursor: pointer;" @click="router.push(`/tickets/${sub.id}/view`)">
+                        <wa-tag v-for="sub in ticket.subTickets" :key="sub.id" variant="brand" size="small" style="cursor: pointer;" @click="router.push(`/tickets/${encodeURIComponent(sub.id)}/view`)">
                             ⮡ {{ sub.id }} ({{ getStatusLabel(sub) }})
                         </wa-tag>
                     </template>
@@ -330,7 +330,7 @@ const executeUndo = async () => {
 };
 
 const editTicket = () => {
-    router.push(`/tickets/${ticket.value.id}/edit`);
+    router.push(`/tickets/${encodeURIComponent(ticket.value.id)}/edit`);
 };
 
 const deleteTicket = async () => {
@@ -379,9 +379,9 @@ const handleAction = async (ticket, action) => {
     } else if (action.form === 'read') {
         fetchData();
     } else if (action.form === 'edit') {
-        router.push(`/tickets/${ticket.id}/edit`);
+        router.push(`/tickets/${encodeURIComponent(ticket.id)}/edit`);
     } else if (action.form) {
-        router.push(`/tickets/${ticket.id}/action/${action.name}`);
+        router.push(`/tickets/${encodeURIComponent(ticket.id)}/action/${encodeURIComponent(action.name)}`);
     } else {
         executeActionDirect(ticket, action);
     }

@@ -36,6 +36,7 @@ function convert(ticket) {
   if (text) {
     ticket.description = "Aus Vertretungsplan-Ticket: " + text + "\n" + (ticket.description || "");
   }
+  ticket.assignee = "";
   ticket.type = "Stundenplan-Ticket";
 }
 

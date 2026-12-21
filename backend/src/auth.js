@@ -54,9 +54,9 @@ const decodeDN = (dn) => {
 // Load Settings
 console.log(`[Auth] Settings loaded. DevMode: ${settings.devmode}`);
 
-// Allow mock users in explicit devmode, or in tests when config/settings.json (LDAP config) is absent
+// Allow mock users only when devmode is strictly boolean `true`, or in tests without LDAP config (M28)
 const isMockAuthMode = () => Boolean(
-    settings.devmode || (process.env.NODE_ENV === 'test' && (!settings.server || !settings.server.ldap))
+    settings.devmode === true || (process.env.NODE_ENV === 'test' && (!settings.server || !settings.server.ldap))
 );
 
 const MOCK_USERS = [
@@ -184,16 +184,18 @@ const mergeSubstituteGroups = async (username, groups) => {
 };
 
 const login = async (username, password, isPwa) => {
-    // Strictly reject missing, non-string, or empty credentials before any mock/LDAP lookup.
-    // Prevents LDAP unauthenticated bind (RFC 4513 §5.1.2) when password is "".
+    // Strictly reject missing, non-string, oversized, or control-char credentials before logging or LDAP lookup (K2 & N20).
     if (typeof username !== 'string' || typeof password !== 'string') {
         return null;
     }
-    username = username.trim().toLowerCase();
-    if (!username || password.length === 0) {
+    if (/[\r\n\0]/.test(username) || password.length === 0 || password.length > 1024) {
         return null;
     }
-    console.log(`[Auth] Attempting login for user: ${username} (PWA: ${!!isPwa})`);
+    username = username.trim().toLowerCase();
+    if (!username || username.length > 128) {
+        return null;
+    }
+    console.log(`[Auth] Attempting login for user: ${JSON.stringify(username)} (PWA: ${!!isPwa})`);
 
     // 1. DevMode / Mock Check
     if (isMockAuthMode()) {
@@ -284,7 +286,8 @@ const login = async (username, password, isPwa) => {
                 attributes: ['dn', 'memberOf', 'givenName', 'sn', 'givenname', 'employeeID']
             };
 
-            client.search(ldapConfig.basedn, opts, (err, searchRes) => {
+            try {
+                client.search(ldapConfig.basedn, opts, (err, searchRes) => {
                 if (settled) return;
                 if (err) {
                     console.error('[Auth] LDAP Search Error:', err);
@@ -342,7 +345,8 @@ const login = async (username, password, isPwa) => {
                         finish(null);
                     });
 
-                    userClient.bind(bindDn, password, async (err) => {
+                    try {
+                        userClient.bind(bindDn, password, async (err) => {
                         if (settled) return;
                         try {
                             if (err) {
@@ -420,7 +424,13 @@ const login = async (username, password, isPwa) => {
                             safeUnbind(client);
                             finish(null);
                         }
-                    });
+                        });
+                    } catch (bindSyncErr) {
+                        console.error(`[Auth] Synchronous LDAP user bind error:`, bindSyncErr.message);
+                        safeDestroy(userClient);
+                        safeUnbind(client);
+                        finish(null);
+                    }
                 });
 
                 searchRes.on('error', (err) => {
@@ -428,7 +438,12 @@ const login = async (username, password, isPwa) => {
                     safeUnbind(client);
                     finish(null);
                 });
-            });
+                });
+            } catch (searchSyncErr) {
+                console.error('[Auth] Synchronous LDAP search error:', searchSyncErr.message);
+                safeUnbind(client);
+                finish(null);
+            }
         });
     });
 };
@@ -443,8 +458,10 @@ const verifyToken = (req, res, next) => {
     }
 
     jwt.verify(parts[1], SECRET_KEY, { algorithms: [JWT_ALGORITHM] }, (err, decoded) => {
-        if (err) return res.status(401).json({ message: 'Failed to authenticate token' });
-        if (decoded && decoded.username) {
+        if (err || !decoded || typeof decoded.exp !== 'number' || decoded.type === 'refresh') {
+            return res.status(401).json({ message: 'Failed to authenticate token' });
+        }
+        if (decoded.username) {
             decoded.username = decoded.username.toLowerCase();
         }
         req.user = decoded;
@@ -457,27 +474,8 @@ const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
 const ALL_LDAP_USERS_CACHE_KEY = '__all__';
 let pendingLdapFetch = null;
 
-const resolveEmployeeIdFromUserDoc = (u) => {
-    if (!u) return '';
-    if (u.employeeId) return String(u.employeeId).trim();
-    if (u.notificationUri && typeof u.notificationUri === 'string') {
-        const parts = u.notificationUri.split(',').map(s => s.trim());
-        for (const part of parts) {
-            if (part.startsWith('nctalk:')) {
-                const id = part.slice('nctalk:'.length).trim();
-                if (id) return id;
-            }
-            if (part.startsWith('mailto:')) {
-                const addr = part.slice('mailto:'.length).trim();
-                if (addr.toLowerCase().endsWith('@valckenburgschule.de')) {
-                    const id = addr.split('@')[0].trim();
-                    if (id) return id;
-                }
-            }
-        }
-    }
-    return '';
-};
+// M24: Only accept explicit employeeId stored from LDAP/Admin, never derive from self-editable notificationUri
+const resolveEmployeeIdFromUserDoc = (u) => (u && u.employeeId ? String(u.employeeId).trim() : '');
 
 const filterUsersByGroups = (users, filterGroups) => {
     if (filterGroups && filterGroups.length > 0) {
@@ -517,7 +515,8 @@ const fetchUsersFromLdap = (ldapConfig) => new Promise((resolve) => {
         const opts = {
             filter: ldapConfig.userfilter,
             scope: 'sub',
-            attributes: ['sAMAccountName', 'memberOf', 'givenName', 'sn', 'employeeID']
+            attributes: ['sAMAccountName', 'memberOf', 'givenName', 'sn', 'employeeID'],
+            paged: { pageSize: 500 }
         };
 
         client.search(ldapConfig.basedn, opts, (err, searchRes) => {
@@ -584,7 +583,7 @@ const fetchUsersFromLdap = (ldapConfig) => new Promise((resolve) => {
 
 const getUsers = async (filterGroups = [], forceFetch = false) => {
     // 1. LDAP query with caching when not in DevMode (forceFetch bypasses cache)
-    if (!settings.devmode && settings.server && settings.server.ldap) {
+    if (settings.devmode !== true && settings.server && settings.server.ldap) {
         const now = Date.now();
         const cached = ldapCache.get(ALL_LDAP_USERS_CACHE_KEY);
 
@@ -716,7 +715,7 @@ const getUser = async (username) => {
     }
 
     // 2. DevMode / Mock Check
-    if (settings.devmode || !settings.server || !settings.server.ldap) {
+    if (settings.devmode === true || !settings.server || !settings.server.ldap) {
         const user = MOCK_USERS.find(u => u.username === username);
         if (user) {
             return { username: user.username, displayName: user.displayName || user.username, employeeId: user.employeeId || '' };
@@ -768,48 +767,53 @@ const getUser = async (username) => {
                     attributes: ['sAMAccountName', 'givenName', 'sn', 'employeeID']
                 };
 
-                client.search(ldapConfig.basedn, opts, (err, searchRes) => {
-                    if (settled) return;
-                    if (err) {
-                        safeUnbind(client);
-                        return finish(fallbackUser);
-                    }
-
-                    let result = { ...fallbackUser };
-
-                    searchRes.on('searchEntry', (entry) => {
-                        let userAttributes = entry.object;
-                        if (!userAttributes) {
-                            userAttributes = {};
-                            if (entry.attributes) {
-                                entry.attributes.forEach(attr => {
-                                    const values = attr.values;
-                                    userAttributes[attr.type] = Array.isArray(values) && values.length === 1 ? values[0] : values;
-                                });
-                            }
+                try {
+                    client.search(ldapConfig.basedn, opts, (err, searchRes) => {
+                        if (settled) return;
+                        if (err) {
+                            safeUnbind(client);
+                            return finish(fallbackUser);
                         }
 
-                        let givenName = userAttributes.givenName || userAttributes.givenname || '';
-                        let sn = userAttributes.sn || '';
-                        if (Array.isArray(givenName)) givenName = givenName[0];
-                        if (Array.isArray(sn)) sn = sn[0];
-                        result.displayName = [givenName, sn].filter(Boolean).join(' ') || username;
+                        let result = { ...fallbackUser };
 
-                        let empId = userAttributes.employeeID || userAttributes.employeeid || '';
-                        if (Array.isArray(empId)) empId = empId[0];
-                        result.employeeId = empId || '';
-                    });
+                        searchRes.on('searchEntry', (entry) => {
+                            let userAttributes = entry.object;
+                            if (!userAttributes) {
+                                userAttributes = {};
+                                if (entry.attributes) {
+                                    entry.attributes.forEach(attr => {
+                                        const values = attr.values;
+                                        userAttributes[attr.type] = Array.isArray(values) && values.length === 1 ? values[0] : values;
+                                    });
+                                }
+                            }
 
-                    searchRes.on('end', () => {
-                        safeUnbind(client);
-                        finish(result);
-                    });
+                            let givenName = userAttributes.givenName || userAttributes.givenname || '';
+                            let sn = userAttributes.sn || '';
+                            if (Array.isArray(givenName)) givenName = givenName[0];
+                            if (Array.isArray(sn)) sn = sn[0];
+                            result.displayName = [givenName, sn].filter(Boolean).join(' ') || username;
 
-                    searchRes.on('error', () => {
-                        safeUnbind(client);
-                        finish(result);
+                            let empId = userAttributes.employeeID || userAttributes.employeeid || '';
+                            if (Array.isArray(empId)) empId = empId[0];
+                            result.employeeId = empId || '';
+                        });
+
+                        searchRes.on('end', () => {
+                            safeUnbind(client);
+                            finish(result);
+                        });
+
+                        searchRes.on('error', () => {
+                            safeUnbind(client);
+                            finish(result);
+                        });
                     });
-                });
+                } catch (syncErr) {
+                    safeUnbind(client);
+                    finish(fallbackUser);
+                }
             });
         });
     } catch (err) {
@@ -877,7 +881,7 @@ const extendAccessToken = (username, groups, sessionStart = null) => {
     return { token, user: { username: lowerUsername, groups } };
 };
 
-const isDevMode = () => !!settings.devmode;
+const isDevMode = () => settings.devmode === true;
 
 
 const getUserSettings = async (username) => {
@@ -894,49 +898,54 @@ const getUserSettings = async (username) => {
     }
 };
 
-const ALLOWED_NOTIFICATION_PROTOCOLS = ['mailto', 'nctalk', 'test'];
+const MAX_NOTIFICATION_CHANNELS = 3;
+const MAX_NOTIFICATION_URI_LENGTH = 500;
+
+function validationErr(message) {
+    const err = new Error(message);
+    err.statusCode = 400;
+    err.isValidationError = true;
+    return err;
+}
 
 function normalizeNotificationUri(uri) {
     if (!uri || typeof uri !== 'string' || uri.trim() === '') return '';
-    return uri.split(',')
-        .map(item => {
-            const trimmed = item.trim();
-            if (!trimmed) return '';
-            const colonIndex = trimmed.indexOf(':');
-            if (colonIndex === -1) {
-                const err = new Error(`Ungültiger Benachrichtigungskanal '${trimmed}': Protokoll-Präfix fehlt (z. B. 'mailto:' oder 'nctalk:').`);
-                err.statusCode = 400;
-                err.isValidationError = true;
-                throw err;
-            }
-            const protocol = trimmed.substring(0, colonIndex).toLowerCase();
-            const address = trimmed.substring(colonIndex + 1).trim();
+    if (uri.length > MAX_NOTIFICATION_URI_LENGTH || /[\r\n\0]/.test(uri)) {
+        throw validationErr('Benachrichtigungskanal ist zu lang oder enthält unzulässige Steuerzeichen.');
+    }
 
-            if (!ALLOWED_NOTIFICATION_PROTOCOLS.includes(protocol)) {
-                const err = new Error(`Unbekanntes Protokoll '${protocol}:' im Benachrichtigungskanal. Erlaubt sind: ${ALLOWED_NOTIFICATION_PROTOCOLS.filter(p => p !== 'test').join(', ')}.`);
-                err.statusCode = 400;
-                err.isValidationError = true;
-                throw err;
-            }
+    const allowedProtocols = process.env.NODE_ENV === 'test' ? ['mailto', 'nctalk', 'test'] : ['mailto', 'nctalk'];
+    const normalized = [];
 
-            if (!address) {
-                const err = new Error(`Ungültige Adresse für Kanal '${protocol}:'. Die Adresse darf nicht leer sein.`);
-                err.statusCode = 400;
-                err.isValidationError = true;
-                throw err;
-            }
+    for (const rawItem of uri.split(',')) {
+        const trimmed = rawItem.trim();
+        if (!trimmed) continue;
+        const colonIndex = trimmed.indexOf(':');
+        if (colonIndex === -1) {
+            throw validationErr(`Ungültiger Benachrichtigungskanal '${trimmed}': Protokoll-Präfix fehlt (z. B. 'mailto:' oder 'nctalk:').`);
+        }
+        const protocol = trimmed.substring(0, colonIndex).toLowerCase();
+        const address = trimmed.substring(colonIndex + 1).trim();
 
-            if (protocol === 'mailto' && (!address.includes('@') || !address.includes('.'))) {
-                const err = new Error(`Ungültige E-Mail-Adresse '${address}' für mailto: Kanal.`);
-                err.statusCode = 400;
-                err.isValidationError = true;
-                throw err;
-            }
+        if (!allowedProtocols.includes(protocol)) {
+            throw validationErr(`Unbekanntes Protokoll '${protocol}:' im Benachrichtigungskanal. Erlaubt sind: mailto, nctalk.`);
+        }
+        if (!address || /[;\s]/.test(address)) {
+            throw validationErr(`Ungültige Adresse für Kanal '${protocol}:'. Einzeladresse ohne Leerzeichen oder Semikolon erforderlich.`);
+        }
+        if (protocol === 'mailto' && !/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(address)) {
+            throw validationErr(`Ungültige E-Mail-Adresse '${address}' für mailto: Kanal.`);
+        }
 
-            return `${protocol}:${address}`;
-        })
-        .filter(Boolean)
-        .join(', ');
+        const entry = `${protocol}:${address}`;
+        if (!normalized.includes(entry)) normalized.push(entry);
+    }
+
+    if (normalized.length > MAX_NOTIFICATION_CHANNELS) {
+        throw validationErr(`Maximal ${MAX_NOTIFICATION_CHANNELS} Benachrichtigungskanäle erlaubt.`);
+    }
+
+    return normalized.join(', ');
 }
 
 const updateUserSettings = async (username, newSettings) => {

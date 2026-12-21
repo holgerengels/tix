@@ -13,7 +13,7 @@ function initWebPush() {
             vapidKeys = JSON.parse(fs.readFileSync(vapidPath, 'utf8'));
         } else {
             vapidKeys = webpush.generateVAPIDKeys();
-            fs.writeFileSync(vapidPath, JSON.stringify(vapidKeys, null, 2));
+            fs.writeFileSync(vapidPath, JSON.stringify(vapidKeys, null, 2), { mode: 0o600 });
             console.log('[WebPush] Generated new VAPID keys.');
         }
 

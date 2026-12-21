@@ -2,10 +2,13 @@ const express = require('express');
 const cors = require('cors');
 const bodyParser = require('body-parser');
 const connectDB = require('./db');
+const { settings } = require('./settings');
 const routes = require('./routes');
 const attachments = require('./attachments');
 
 const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', settings.server?.trustProxy ?? 'loopback, linklocal, uniquelocal');
 const PORT = process.env.PORT || 3000;
 
 // Middleware
@@ -17,7 +20,7 @@ app.use((req, res, next) => {
         'Content-Security-Policy',
         [
             "default-src 'self'",
-            "script-src 'self'",
+            "script-src 'self' 'unsafe-eval'",
             "style-src 'self' 'unsafe-inline'",
             "img-src 'self' data: blob: https://cdn.jsdelivr.net",
             "font-src 'self' data:",
@@ -89,11 +92,11 @@ app.use((err, req, res, next) => {
 // Start Server
 if (require.main === module) {
     process.on('unhandledRejection', (reason) => {
-        console.error('❌ [Server] Unhandled Promise Rejection:', reason);
+        console.error('❌ [Server] Unhandled Promise Rejection:', reason?.message || reason);
     });
 
     process.on('uncaughtException', (err) => {
-        console.error('❌ [Server] Uncaught Exception:', err);
+        console.error('❌ [Server] Uncaught Exception:', err?.message || err);
     });
 
     app.listen(PORT, () => {

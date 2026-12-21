@@ -43,7 +43,7 @@ describe('Strict lowercase usernames across Mongo models and JWT tokens', () => 
         it('should normalize req.user.username in verifyToken middleware', () => {
             const req = {
                 headers: {
-                    authorization: `Bearer ${jwt.sign({ username: 'MixedCaseUser' }, _testSecrets.SECRET_KEY)}`
+                    authorization: `Bearer ${jwt.sign({ username: 'MixedCaseUser' }, _testSecrets.SECRET_KEY, { expiresIn: '1h' })}`
                 }
             };
             const res = {};

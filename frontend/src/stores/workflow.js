@@ -39,9 +39,9 @@ export const useWorkflowStore = defineStore('workflow', {
         },
 
         async fetchDoc(type) {
-            if (!type) return '';
-            const res = await axios.get(`/api/config/${type}/doc`);
-            return res.data;
+            if (!type || typeof type !== 'string') return '';
+            const res = await axios.get(`/api/config/${encodeURIComponent(type)}/doc`);
+            return typeof res.data === 'string' ? res.data : '';
         },
 
         reset() {

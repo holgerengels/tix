@@ -36,7 +36,7 @@ export function useTicketAccess(ticket, config, user) {
 
     const ticketConf = () => (ticket.value && config.value) ? config.value[ticket.value.type] : null;
 
-    const canEdit = computed(() => !!ticket.value && hasAccess(ticketConf(), 'edit', user));
+    const canEdit = computed(() => !!ticket.value && !isClosedState(ticket.value.state) && hasAccess(ticketConf(), 'edit', user));
 
     const canDelete = computed(() => !!ticket.value && hasAccess(ticketConf(), 'delete', user));
 

@@ -37,7 +37,7 @@
                 Konfiguration für diesen Typ nicht gefunden.
             </div>
 
-            <aside class="workflow-info-sidebar" v-if="newTicketType">
+            <aside class="workflow-info-sidebar" v-if="newTicketType && config[newTicketType]">
                 <div v-if="loadingDoc" class="loading">
                     <wa-spinner></wa-spinner> Lade Infos...
                 </div>
@@ -71,6 +71,7 @@ const ticketsStore = useTicketsStore();
 import DynamicForm from '../components/DynamicForm.vue';
 import { validateTicket, evaluateTemplate, computeFills } from '../utils/evaluation';
 import { marked } from 'marked';
+import DOMPurify from 'dompurify';
 
 const getFieldLabel = (name) => {
     // Fallback or simple implementation if needed, but DynamicForm handles labels now
@@ -170,16 +171,24 @@ const applyReopenCopy = (source) => {
 };
 
 onMounted(async () => {
-    if (route.query.type) {
-        newTicketType.value = route.query.type;
+    try {
+        await workflow.fetchConfig();
+        if (typeof route.query.type === 'string' && Object.prototype.hasOwnProperty.call(config.value, route.query.type)) {
+            newTicketType.value = route.query.type;
+        }
+        applyDefaultFills();
+    } catch (err) {
+        console.error("Config fetch error", err);
+        toast.error("Fehler beim Laden der Konfiguration.");
+    } finally {
+        loadingConfig.value = false;
     }
 
     // Load the closed predecessor for a reopen
     if (reopenOf.value) {
         try {
-            await workflow.fetchConfig();
             const source = await ticketsStore.fetchTicket(reopenOf.value);
-            if (source) {
+            if (source && Object.prototype.hasOwnProperty.call(config.value, source.type)) {
                 newTicketType.value = source.type;
                 applyReopenCopy(source);
             } else {
@@ -218,29 +227,17 @@ const availableTypes = computed(() => {
     });
 });
 
-onMounted(async () => {
-    try {
-        await workflow.fetchConfig();
-        applyDefaultFills();
-    } catch (err) {
-        console.error("Config fetch error", err);
-        toast.error("Fehler beim Laden der Konfiguration.");
-    } finally {
-        loadingConfig.value = false;
-    }
-});
-
 const fetchWorkflowDoc = async (type) => {
-    if (!type) {
+    if (!type || typeof type !== 'string' || !Object.prototype.hasOwnProperty.call(config.value, type)) {
         workflowDocHtml.value = '';
         return;
     }
     loadingDoc.value = true;
     try {
         const docMarkdown = await workflow.fetchDoc(type);
-        workflowDocHtml.value = marked(docMarkdown || '');
+        workflowDocHtml.value = DOMPurify.sanitize(marked(typeof docMarkdown === 'string' ? docMarkdown : ''));
     } catch (err) {
-        console.error("Doc fetch error", err);
+        console.error("Doc fetch error", err?.message || err);
         workflowDocHtml.value = '<p>Dokumentation konnte nicht geladen werden.</p>';
     } finally {
         loadingDoc.value = false;
@@ -298,7 +295,7 @@ const createTicket = async () => {
         // Success
         isDirty.value = false;
         if (reopenOf.value && created?.id) {
-            router.replace(`/tickets/${created.id}/view`);
+            router.replace(`/tickets/${encodeURIComponent(created.id)}/view`);
         } else {
             router.push('/');
         }

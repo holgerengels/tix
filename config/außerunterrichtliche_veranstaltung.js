@@ -33,7 +33,11 @@ async function acrossDepartments(ticket) {
   if (ticket.acrossDepartments || ticket.dateFrom < ticket.dateUntil) {
     const slUsers = await getUsers(['Schulleitung']);
     if (slUsers && slUsers.length > 0) {
-      ticket.assignee = slUsers[0].username;
+      const currentAssignee = (ticket.assignee || '').toLowerCase();
+      const alreadyInSl = currentAssignee && slUsers.some(u => (u.username || '').toLowerCase() === currentAssignee);
+      if (!alreadyInSl) {
+        ticket.assignee = slUsers[0].username;
+      }
     } else {
       console.warn("No user found in Schulleitung group for ticket assignment");
     }

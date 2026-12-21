@@ -25,7 +25,7 @@ async function eintragen(ticket) {
         ticket.state = 'offen.eingetragen';
         console.log(`[Raumreservierung] Termin for ticket ${ticket.id} eingetragen.`);
     } catch (err) {
-        console.error(`[Raumreservierung] Failed to create event for ${ticket.id}:`, err);
+        console.error(`[Raumreservierung] Failed to create event for ${ticket.id}:`, err?.message || err);
         // Leave in offen.neu to retry or manual intervention
     }
 }
@@ -35,19 +35,24 @@ async function stornieren(ticket) {
 
     const termin = ticket.get('termin');
 
-    if (!termin || !termin.room) {
+    if (termin && termin.room) {
+        try {
+            await deleteEvent(termin.room, ticket.id);
+            console.log(`[Raumreservierung] Termin for ticket ${ticket.id} storniert.`);
+        } catch (err) {
+            console.error(`[Raumreservierung] Failed to delete event for ${ticket.id}:`, err?.message || err);
+        }
+    } else {
         console.log(`[Raumreservierung] Ticket ${ticket._id} has no valid termin to cancel.`);
-        ticket.state = 'geschlossen.storniert';
-        return;
     }
 
-    try {
-        await deleteEvent(termin.room, ticket.id);
-        ticket.state = 'geschlossen.storniert';
-        console.log(`[Raumreservierung] Termin for ticket ${ticket.id} storniert.`);
-    } catch (err) {
-        console.error(`[Raumreservierung] Failed to delete event for ${ticket.id}:`, err);
-    }
+    // N8-Ergänzung & M20: Always finalize cancellation state before cascading so tickets never get stuck in offen.storniert
+    ticket.state = 'geschlossen.storniert';
+
+    // M11: Cascade 'stornieren' to any open sub-tickets (e.g. Bewirtungsauftrag)
+    const { cascadeAction: fallbackCascade } = require('./bots');
+    const runCascade = typeof cascadeAction === 'function' ? cascadeAction : fallbackCascade;
+    await runCascade(ticket, 'stornieren');
 }
 
 async function abschliessen(ticket) {
@@ -96,7 +101,7 @@ async function verschieben(ticket) {
         ticket.state = 'offen.eingetragen';
         console.log(`[Raumreservierung] Termin for ticket ${ticket.id} verschoben.`);
     } catch (err) {
-        console.error(`[Raumreservierung] Failed to reschedule event for ${ticket.id}:`, err);
+        console.error(`[Raumreservierung] Failed to reschedule event for ${ticket.id}:`, err?.message || err);
     }
 }
 

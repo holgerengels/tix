@@ -93,13 +93,11 @@
         },
         {
             "name": "assignee",
-            "label": "{{ticket.acrossDepartments || ticket.dateFrom < ticket.dateUntil ? 'Schulleitung' : 'Zuständige Abteilungsleitung'}}",
+            "label": "{{ (ticket.state === 'offen.genehmigt' || ticket.state === 'offen.inArbeit') ? 'Zugewiesen an' : (ticket.acrossDepartments || ticket.dateFrom < ticket.dateUntil ? 'Schulleitung' : 'Zuständige Abteilungsleitung') }}",
             "type": "User",
-            "groups": [
-                "Abteilungsleitung"
-            ],
-            "required": "{{!(ticket.acrossDepartments || ticket.dateFrom < ticket.dateUntil)}}",
-            "readonly": "{{ticket.acrossDepartments || ticket.dateFrom < ticket.dateUntil}}",
+            "groups": "{{ (ticket.state === 'offen.genehmigt' || ticket.state === 'offen.inArbeit') ? ['Vertretungsplanung'] : ((ticket.acrossDepartments || ticket.dateFrom < ticket.dateUntil) ? ['Schulleitung'] : ['Abteilungsleitung']) }}",
+            "required": "{{ !(ticket.state === 'offen.genehmigt' || ticket.state === 'offen.inArbeit') && !(ticket.acrossDepartments || ticket.dateFrom < ticket.dateUntil) }}",
+            "readonly": "{{ (ticket.state === 'offen.genehmigt' || ticket.state === 'offen.inArbeit') ? !(currentUser().groups || []).includes('Vertretungsplanung') : (ticket.acrossDepartments || ticket.dateFrom < ticket.dateUntil) }}",
             "visible": true
         },
         {

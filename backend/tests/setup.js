@@ -32,6 +32,10 @@ const getTokens = () => {
 };
 
 const clearDatabase = async () => {
+    const dbName = mongoose.connection?.name || '';
+    if (!dbName.endsWith('_test')) {
+        throw new Error(`[Test Setup] Refusing to clear non-test database '${dbName}' (must end with '_test')!`);
+    }
     const collections = mongoose.connection.collections;
     for (const key in collections) {
         if (key === 'users') continue;

@@ -7,7 +7,7 @@ const Ticket = require('../../src/models/ticket');
 
 // Stateful mock for CalDAV
 const mockEvents = {
-    'Raum 101': [],
+    'Raum 513 (Besprechung)': [],
     'Raum 318 (Konferenz)': []
 };
 
@@ -31,7 +31,7 @@ jest.mock('../../src/caldav', () => ({
         return true;
     }),
     getCalendars: jest.fn().mockResolvedValue([
-        { name: 'Raum 101', href: '/r101' },
+        { name: 'Raum 513 (Besprechung)', href: '/r101' },
         { name: 'Raum 318 (Konferenz)', href: '/r318' }
     ]),
     getAllAvailability: jest.fn().mockResolvedValue({}),
@@ -72,7 +72,7 @@ beforeEach(async () => {
     await clearDatabase();
     jest.clearAllMocks();
     // clear calendar state
-    mockEvents['Raum 101'] = [];
+    mockEvents['Raum 513 (Besprechung)'] = [];
     mockEvents['Raum 318 (Konferenz)'] = [];
 });
 
@@ -90,7 +90,7 @@ describe('Workflow: Raumreservierung', () => {
             description: 'Besprechung im kleinen Kreis',
             date: new Date().toISOString().split('T')[0], // Today
             termin: {
-                room: 'Raum 101',
+                room: 'Raum 513 (Besprechung)',
                 start: '14:00',
                 end: '15:00'
             }
@@ -108,7 +108,7 @@ describe('Workflow: Raumreservierung', () => {
         expect(t1.state).toBe('offen.eingetragen');
         expect(caldav.addEvent).toHaveBeenCalledTimes(1);
         expect(caldav.addEvent).toHaveBeenCalledWith(
-            'Raum 101',
+            'Raum 513 (Besprechung)',
             t1.id,
             ticketPayload.date,
             '14:00',
@@ -117,10 +117,10 @@ describe('Workflow: Raumreservierung', () => {
         );
 
         // Verify the event is in the simulated calendar server
-        expect(caldav._mockEvents['Raum 101'].length).toBe(1);
-        expect(caldav._mockEvents['Raum 101'][0].id).toBe(t1.id);
-        expect(caldav._mockEvents['Raum 101'][0].startHHMM).toBe('14:00');
-        expect(caldav._mockEvents['Raum 101'][0].endHHMM).toBe('15:00');
+        expect(caldav._mockEvents['Raum 513 (Besprechung)'].length).toBe(1);
+        expect(caldav._mockEvents['Raum 513 (Besprechung)'][0].id).toBe(t1.id);
+        expect(caldav._mockEvents['Raum 513 (Besprechung)'][0].startHHMM).toBe('14:00');
+        expect(caldav._mockEvents['Raum 513 (Besprechung)'][0].endHHMM).toBe('15:00');
 
         // --- 2. lehrer1 verschiebt (reschedules) the reservation ---
         const resVerschieben = await request(app)
@@ -164,7 +164,7 @@ describe('Workflow: Raumreservierung', () => {
         expect(caldav.deleteEvent).toHaveBeenCalledTimes(0);
 
         // TEST SAYS: check kalender-server to see if the ticket is in the correct room-calendar and has the correct time
-        expect(caldav._mockEvents['Raum 101'].length).toBe(0); // completely removed from old room
+        expect(caldav._mockEvents['Raum 513 (Besprechung)'].length).toBe(0); // completely removed from old room
         expect(caldav._mockEvents['Raum 318 (Konferenz)'].length).toBe(1); // placed securely in the new room
         const movedEvent = caldav._mockEvents['Raum 318 (Konferenz)'][0];
         expect(movedEvent.id).toBe(t1.id);
@@ -194,7 +194,7 @@ describe('Workflow: Raumreservierung', () => {
         const today = new Date().toISOString().split('T')[0];
 
         // Simulate an existing booking in mockEvents (either from another ticket or external calendar)
-        mockEvents['Raum 101'].push({
+        mockEvents['Raum 513 (Besprechung)'].push({
             id: 'OTHER-EVENT',
             targetDate: today,
             startHHMM: '10:00',
@@ -207,7 +207,7 @@ describe('Workflow: Raumreservierung', () => {
             title: 'Doppelbuchung Test',
             date: today,
             termin: {
-                room: 'Raum 101',
+                room: 'Raum 513 (Besprechung)',
                 start: '10:30',
                 end: '11:30'
             }
@@ -240,7 +240,7 @@ describe('Workflow: Raumreservierung', () => {
             title: 'Server Offline Test',
             date: today,
             termin: {
-                room: 'Raum 101',
+                room: 'Raum 513 (Besprechung)',
                 start: '12:00',
                 end: '13:00'
             }
@@ -271,7 +271,7 @@ describe('Workflow: Raumreservierung', () => {
                 type: 'Raumreservierung',
                 title: 'Erstes Ticket',
                 date: today,
-                termin: { room: 'Raum 101', start: '09:00', end: '10:00' }
+                termin: { room: 'Raum 513 (Besprechung)', start: '09:00', end: '10:00' }
             });
         expect(res1.status).toBe(201);
         const t1 = res1.body;

@@ -24,6 +24,9 @@ export const useAuthStore = defineStore('auth', {
             if (refreshToken) {
                 this.refreshToken = refreshToken;
                 localStorage.setItem('refreshToken', refreshToken);
+            } else {
+                this.refreshToken = null;
+                localStorage.removeItem('refreshToken');
             }
         },
 

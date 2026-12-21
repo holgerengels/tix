@@ -251,16 +251,6 @@
                     ],
                     "optional": true,
                     "form": "protokollieren"
-                },
-                {
-                    "name": "stornieren",
-                    "groups": [
-                        "@creator",
-                        "Schulleitung",
-                        "Netzwerkteam"
-                    ],
-                    "optional": true,
-                    "script": "ticket.state = 'offen.storniert'"
                 }
             ]
         },
@@ -288,16 +278,6 @@
                     ],
                     "optional": true,
                     "form": "protokollieren"
-                },
-                {
-                    "name": "stornieren",
-                    "groups": [
-                        "@creator",
-                        "Schulleitung",
-                        "Netzwerkteam"
-                    ],
-                    "optional": true,
-                    "script": "ticket.state = 'offen.storniert'"
                 }
             ]
         }

@@ -26,7 +26,7 @@
         <div slot="header" style="display: flex; flex-direction: column; width: 100%; gap: 0.5rem;">
             <div style="display: flex; justify-content: space-between; align-items: flex-start; width: 100%;">
                 <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 1ch;">
-                    <wa-tag v-if="ticket.parentTicket" variant="brand" size="small" style="cursor: pointer;" @click="router.push(`/tickets/${ticket.parentTicket}/view`)">
+                    <wa-tag v-if="ticket.parentTicket" variant="brand" size="small" style="cursor: pointer;" @click="router.push(`/tickets/${encodeURIComponent(ticket.parentTicket)}/view`)">
                         ⮤ {{ ticket.parentTicket }}
                     </wa-tag>
                     
@@ -38,7 +38,7 @@
                     </h3>
                     
                     <template v-if="ticket.subTickets && ticket.subTickets.length > 0">
-                        <wa-tag v-for="sub in ticket.subTickets" :key="sub.id" variant="brand" size="small" style="cursor: pointer;" @click="router.push(`/tickets/${sub.id}/view`)">
+                        <wa-tag v-for="sub in ticket.subTickets" :key="sub.id" variant="brand" size="small" style="cursor: pointer;" @click="router.push(`/tickets/${encodeURIComponent(sub.id)}/view`)">
                             ⮡ {{ sub.id }} ({{ getStatusLabel(sub) }})
                         </wa-tag>
                     </template>
@@ -96,7 +96,7 @@ import { useUsersStore } from '../stores/users';
 import { useWorkflowStore } from '../stores/workflow';
 import { useTicketsStore } from '../stores/tickets';
 import { toast, confirm } from '../composables/useToast';
-import { useTicketAccess } from '../composables/useTicketAccess';
+import { useTicketAccess, isClosedState } from '../composables/useTicketAccess';
 
 const ui = useUiStore();
 const usersStore = useUsersStore();
@@ -146,8 +146,12 @@ const fetchData = async () => {
         ]);
         
         if (loadedTicket) {
-            ticket.value = loadedTicket;
-            prepareForm();
+            if (isClosedState(loadedTicket.state)) {
+                error.value = "Geschlossene Tickets können nicht bearbeitet werden.";
+            } else {
+                ticket.value = loadedTicket;
+                prepareForm();
+            }
         } else {
             error.value = "Ticket nicht gefunden.";
         }

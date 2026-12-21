@@ -18,7 +18,7 @@ const getCaldavSettings = (ownerEmail = null) => {
             const userPart = ownerEmail || roomUser;
             return {
                 // SOGo typically serves a user's calendars at /SOGo/dav/email@domain.com/Calendar/
-                url: `${serverUrl}${userPart}/Calendar/`,
+                url: `${serverUrl}${encodeURIComponent(userPart).replace(/%40/g, '@')}/Calendar/`,
                 username,
                 password,
                 roomUser
@@ -32,7 +32,13 @@ const getCaldavSettings = (ownerEmail = null) => {
     return null;
 };
 
-// Helper to create an axios instance with auth
+// M32: Strip Axios config/request/response (which hold Basic-Auth credentials) before rethrowing
+function stripHttpError(err) {
+    const clean = new Error(err?.message || 'CalDAV request failed');
+    if (err?.code) clean.code = err.code;
+    if (err?.response?.status) clean.status = err.response.status;
+    return clean;
+}
 const getClient = (ownerEmail = null) => {
     const config = getCaldavSettings(ownerEmail);
     if (!config) throw new Error("CalDAV settings not found in config.");
@@ -330,21 +336,17 @@ async function fetchCalendarEvents(calendarHref, targetDateStr, ownerEmail = nul
 }
 
 function findMatchingCalendar(calendars, calendarName) {
-    if (!calendarName) return calendars[0] || null;
+    if (!calendarName) return null;
     const exact = calendars.find(c => c.name === calendarName);
     if (exact) return exact;
-    const lower = calendarName.toLowerCase();
-    const fuzzy = calendars.find(c => {
-        const nameLower = (c.name || '').toLowerCase();
-        if (nameLower === lower) return true;
-        if (lower === 'personal') {
+    if (calendarName === 'personal') {
+        return calendars.find(c => {
+            const nameLower = (c.name || '').toLowerCase();
             return nameLower.includes('personal') ||
                 nameLower.includes('persönlich') ||
                 (c.href && c.href.toLowerCase().includes('/personal/'));
-        }
-        return false;
-    });
-    if (fuzzy) return fuzzy;
+        }) || null;
+    }
     return null;
 }
 
@@ -474,7 +476,7 @@ async function addEvent(calendarName, ticketId, dateStr, startHHMM, endHHMM, des
         'END:VCALENDAR'
     ].filter(Boolean).join('\r\n') + '\r\n';
 
-    const eventUrl = `${calendar.href}${uid}.ics`;
+    const eventUrl = `${calendar.href}${encodeURIComponent(uid)}.ics`;
     const absoluteEventUrl = new URL(eventUrl, client.defaults.baseURL).href;
 
     try {
@@ -490,7 +492,7 @@ async function addEvent(calendarName, ticketId, dateStr, startHHMM, endHHMM, des
         return true;
     } catch (err) {
         console.error(`[CalDAV] Error adding event to ${calendarName}:`, err.message);
-        throw err;
+        throw stripHttpError(err);
     }
 }
 
@@ -503,8 +505,8 @@ async function deleteEvent(calendarName, ticketId, ownerEmail = null) {
     if (!calendar) throw new Error(`Calendar '${calendarName}' not found among: ${calendars.map(c => c.name).join(', ')}`);
 
     const client = getClient(ownerEmail);
-    const uid = `TIX-${ticketId}`;
-    const eventUrl = `${calendar.href}${uid}.ics`;
+    const uid = `TIX-${sanitizeIcsToken(ticketId)}`;
+    const eventUrl = `${calendar.href}${encodeURIComponent(uid)}.ics`;
     const absoluteEventUrl = new URL(eventUrl, client.defaults.baseURL).href;
 
     try {
@@ -521,7 +523,7 @@ async function deleteEvent(calendarName, ticketId, ownerEmail = null) {
             return true;
         }
         console.error(`[CalDAV] Error deleting event from ${calendarName}:`, err.message);
-        throw err;
+        throw stripHttpError(err);
     }
 }
 
@@ -532,12 +534,12 @@ async function deleteEvent(calendarName, ticketId, ownerEmail = null) {
 async function deleteEventByTicketId(ticketId) {
     const calendars = await getCalendars();
     const client = getClient();
-    const uid = `TIX-${ticketId}`;
+    const uid = `TIX-${sanitizeIcsToken(ticketId)}`;
 
     let deletedCount = 0;
 
     for (const calendar of calendars) {
-        const eventUrl = `${calendar.href}${uid}.ics`;
+        const eventUrl = `${calendar.href}${encodeURIComponent(uid)}.ics`;
         const absoluteEventUrl = new URL(eventUrl, client.defaults.baseURL).href;
 
         try {
@@ -590,8 +592,8 @@ async function getEvent(calendarName, ticketId, ownerEmail = null) {
     if (!calendar) throw new Error(`Calendar '${calendarName}' not found among: ${calendars.map(c => c.name).join(', ')}`);
 
     const client = getClient(ownerEmail);
-    const uid = `TIX-${ticketId}`;
-    const eventUrl = `${calendar.href}${uid}.ics`;
+    const uid = `TIX-${sanitizeIcsToken(ticketId)}`;
+    const eventUrl = `${calendar.href}${encodeURIComponent(uid)}.ics`;
     const absoluteEventUrl = new URL(eventUrl, client.defaults.baseURL).href;
 
     try {
@@ -609,7 +611,7 @@ async function getEvent(calendarName, ticketId, ownerEmail = null) {
             return null;
         }
         console.error(`[CalDAV] Error fetching event from ${calendarName}:`, err.message);
-        throw err;
+        throw stripHttpError(err);
     }
 }
 

@@ -46,7 +46,7 @@
                 </td>
                 <td v-for="col in visibleColumns" :key="col.id" :data-label="col.label" :class="{ 'title-cell': col.id === 'title', 'actions-cell': col.id === 'actions' }">
                     <template v-if="col.id === 'id'">
-                        <router-link :to="'/tickets/' + ticket.id + '/view'" @click.stop class="ticket-link">
+                        <router-link :to="'/tickets/' + encodeURIComponent(ticket.id) + '/view'" @click.stop class="ticket-link">
                             {{ ticket.id }}
                         </router-link>
                     </template>

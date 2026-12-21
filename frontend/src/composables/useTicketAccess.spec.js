@@ -129,12 +129,16 @@ describe('useTicketAccess', () => {
     const setup = (ticket, user) =>
         useTicketAccess(ref(ticket), ref({ it: itConf }), user);
 
-    it('canEdit / canDelete follow access rules', () => {
+    it('canEdit / canDelete follow access rules and canEdit is false on closed tickets (N24)', () => {
         expect(setup(ticketOf(), netz).canEdit.value).toBe(true);
         expect(setup(ticketOf(), netz).canDelete.value).toBe(true);
         expect(setup(ticketOf(), lehrer).canEdit.value).toBe(false);
         expect(setup(ticketOf(), admin).canDelete.value).toBe(true);
         expect(setup(null, admin).canEdit.value).toBe(false);
+
+        const closed = ticketOf({ state: 'geschlossen.erledigt' });
+        expect(setup(closed, netz).canEdit.value).toBe(false);
+        expect(setup(closed, admin).canEdit.value).toBe(false);
     });
 
     it('canComment allows creator, assignee, comment group and admins', () => {

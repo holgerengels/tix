@@ -21,21 +21,66 @@ function sanitizeSingleLine(val) {
     return val.replace(/\0/g, '').replace(/[\r\n]+/g, ' ').trim();
 }
 
+function normalizeTimeStr(val) {
+    if (typeof val !== 'string') return val;
+    const s = sanitizeSingleLine(val).replace(/^(\d{1,2}:\d{2}):00$/, '$1');
+    return /^\d:\d{2}$/.test(s) ? `0${s}` : s;
+}
+
+function coerceInteger(val) {
+    if (val === '') return '';
+    if (typeof val === 'boolean') return val;
+    const cleaned = typeof val === 'string' ? sanitizeSingleLine(val) : val;
+    if (cleaned === '') return '';
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? Math.trunc(n) : cleaned;
+}
+
+function coerceDecimal(val) {
+    if (val === '') return '';
+    if (typeof val === 'boolean') return val;
+    const cleaned = typeof val === 'string' ? sanitizeSingleLine(val) : val;
+    if (cleaned === '') return '';
+    const n = Number(typeof cleaned === 'string' ? cleaned.replace(',', '.') : cleaned);
+    return Number.isFinite(n) ? n : cleaned;
+}
+
+function isValidIsoDate(val) {
+    if (typeof val !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(val)) return false;
+    const y = +val.slice(0, 4), m = +val.slice(5, 7), d = +val.slice(8, 10);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+const isValidTimeHHMM = (val) => typeof val === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(val);
+
 function sanitizeRichText(val) {
     if (typeof val !== 'string') return '';
     return sanitizeHtml(val, RICH_TEXT_SANITIZE_OPTS).trim();
 }
 
 const TERMIN_SUBKEYS = ['date', 'start', 'end', 'room'];
-const ATTACHMENT_STR_KEYS = ['fileId', 'filename', 'contentType'];
+const ATTACHMENT_STR_KEYS = ['fileId', 'filename', 'contentType', 'uploadedBy', 'uploadedAt'];
 const canonicalFieldKey = (k) => (k === 'titel' ? 'title' : (k === 'beschreibung' ? 'description' : k));
 
-function sanitizeObjectStringKeys(obj, keys) {
+function sanitizeTerminObject(obj) {
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return obj;
-    const clean = { ...obj };
-    for (const k of keys) {
-        if (typeof clean[k] === 'string') clean[k] = sanitizeSingleLine(clean[k]);
+    const clean = {};
+    for (const k of TERMIN_SUBKEYS) {
+        if (obj[k] !== undefined) {
+            clean[k] = (k === 'start' || k === 'end') ? normalizeTimeStr(obj[k]) : sanitizeSingleLine(obj[k]);
+        }
     }
+    return clean;
+}
+
+function sanitizeAttachmentObject(obj) {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return obj;
+    const clean = {};
+    for (const k of ATTACHMENT_STR_KEYS) {
+        if (obj[k] !== undefined) clean[k] = sanitizeSingleLine(obj[k]);
+    }
+    if (obj.size !== undefined) clean.size = coerceInteger(obj.size);
     return clean;
 }
 
@@ -44,30 +89,50 @@ function sanitizeFieldValue(field, value) {
     const type = field?.type || 'Text';
 
     if (type === 'RichText') return typeof value === 'string' ? sanitizeRichText(value) : '';
-    if (type === 'Boolean') return typeof value === 'boolean' ? value : Boolean(value);
-    if (type === 'Integer') {
-        if (value === '') return '';
-        const n = Number(value);
-        return Number.isFinite(n) ? Math.trunc(n) : value;
+    if (type === 'Boolean') {
+        if (typeof value === 'boolean') return value;
+        if (typeof value === 'string') {
+            const s = value.trim().toLowerCase();
+            if (s === 'false' || s === '0' || s === '') return false;
+            if (s === 'true' || s === '1') return true;
+        }
+        return Boolean(value);
     }
-    if (type === 'Termin') return sanitizeObjectStringKeys(value, TERMIN_SUBKEYS);
+    if (type === 'Integer' || type === 'Lesson') return coerceInteger(value);
+    if (type === 'Decimal') return coerceDecimal(value);
+    if (type === 'Time') return normalizeTimeStr(value);
+    if (type === 'Termin') return sanitizeTerminObject(value);
     if (type === 'Attachments') {
         return Array.isArray(value)
-            ? value.filter(v => v && typeof v === 'object' && !Array.isArray(v)).map(v => sanitizeObjectStringKeys(v, ATTACHMENT_STR_KEYS))
+            ? value.filter(v => v && typeof v === 'object' && !Array.isArray(v)).map(sanitizeAttachmentObject)
             : [];
+    }
+    if (type === 'Lessons') {
+        if (Array.isArray(value)) return value.map(coerceInteger);
+        if (value && typeof value === 'object') {
+            return {
+                ...(value.min !== undefined ? { min: coerceInteger(value.min) } : {}),
+                ...(value.max !== undefined ? { max: coerceInteger(value.max) } : {})
+            };
+        }
+        return null;
     }
     if (type === 'ObjectArray') {
         if (!Array.isArray(value)) return [];
-        const subMap = new Map((field.items?.fields || []).map(sf => [sf.name, sf]));
+        const declared = field.items?.fields;
+        const hasDeclared = Array.isArray(declared) && declared.length > 0;
+        const subMap = new Map((declared || []).map(sf => [sf.name, sf]));
         return value
             .filter(row => row && typeof row === 'object' && !Array.isArray(row))
             .map(row => Object.fromEntries(
-                Object.entries(row).map(([k, v]) => [k, sanitizeFieldValue(subMap.get(k) || { type: 'Text' }, v)])
+                Object.entries(row)
+                    .filter(([k]) => !hasDeclared || subMap.has(k))
+                    .map(([k, v]) => [k, sanitizeFieldValue(subMap.get(k) || { type: 'Text' }, v)])
             ));
     }
-    if (type === 'Array' || type === 'Badges' || type === 'Lessons' || field?.multiple === true) {
+    if (type === 'Array' || type === 'Badges' || field?.multiple === true) {
         if (!Array.isArray(value)) return [];
-        const itemField = field?.items || { type: type === 'Lessons' ? 'Integer' : 'Text' };
+        const itemField = field?.items || { type: 'Text' };
         return value.map(item => sanitizeFieldValue(itemField, item));
     }
 
@@ -78,7 +143,20 @@ function mergeWorkflowFields(wf = null, formFields = null) {
     const fieldMap = new Map();
     for (const f of (wf?.fields || [])) fieldMap.set(f.name, f);
     for (const f of (formFields || [])) {
-        fieldMap.set(f.name, fieldMap.has(f.name) ? { ...fieldMap.get(f.name), ...f } : f);
+        if (fieldMap.has(f.name)) {
+            const prev = fieldMap.get(f.name);
+            const merged = { ...prev, ...f };
+            if (Array.isArray(prev.items?.fields) && Array.isArray(f.items?.fields)) {
+                const subMap = new Map(prev.items.fields.map(sf => [sf.name, sf]));
+                for (const sf of f.items.fields) {
+                    subMap.set(sf.name, subMap.has(sf.name) ? { ...subMap.get(sf.name), ...sf } : sf);
+                }
+                merged.items = { ...prev.items, ...f.items, fields: Array.from(subMap.values()) };
+            }
+            fieldMap.set(f.name, merged);
+        } else {
+            fieldMap.set(f.name, f);
+        }
     }
     return fieldMap;
 }
@@ -89,7 +167,8 @@ function sanitizeEntry(fieldMap, rawKey, val, onlyKnown = false) {
     if (key.includes('.')) {
         const parts = key.split('.');
         if (parts.length === 2 && fieldMap.get(parts[0])?.type === 'Termin' && TERMIN_SUBKEYS.includes(parts[1])) {
-            return [key, typeof val === 'string' ? sanitizeSingleLine(val) : val];
+            const cleanVal = (parts[1] === 'start' || parts[1] === 'end') ? normalizeTimeStr(val) : sanitizeSingleLine(val);
+            return [key, typeof val === 'string' ? cleanVal : val];
         }
     }
     return onlyKnown ? null : [rawKey, sanitizeFieldValue({ type: 'Text' }, val)];
@@ -121,7 +200,19 @@ function filterWritableFields(
     const filtered = {};
     for (const [k, v] of Object.entries(rawData)) {
         const entry = sanitizeEntry(writableMap, k, v, true);
-        if (entry) filtered[entry[0]] = entry[1];
+        if (!entry) continue;
+        const [ek, ev] = entry;
+        if (ek.includes('.')) {
+            const [parent, sub] = ek.split('.');
+            const base = (filtered[parent] && typeof filtered[parent] === 'object')
+                ? filtered[parent]
+                : ((ticketContext?.[parent] && typeof ticketContext[parent] === 'object' && !Array.isArray(ticketContext[parent]))
+                    ? sanitizeTerminObject(ticketContext[parent])
+                    : {});
+            filtered[parent] = { ...base, [sub]: ev };
+        } else {
+            filtered[ek] = ev;
+        }
     }
     return filtered;
 }
@@ -396,8 +487,9 @@ function evaluateFields(fields, ticketData, user = null) {
     });
 }
 
-function validateTicket(ticketData, workflow, formFields = null, user = null, action = null) {
+function validateTicket(ticketData, workflow, formFields = null, user = null, action = null, options = {}) {
     const errors = [];
+    const modifiedFields = options?.modifiedFields instanceof Set ? options.modifiedFields : null;
 
     const fieldsToValidate = formFields || workflow.fields || [];
     const evaluatedFields = evaluateFields(fieldsToValidate, ticketData, user);
@@ -412,15 +504,68 @@ function validateTicket(ticketData, workflow, formFields = null, user = null, ac
     };
 
     for (const field of evaluatedFields) {
-        if (field.required && field.visible !== false) {
-            const val = ticketData[field.name];
-            if (val === undefined || val === null || val === '') {
-                errors.push(`Das Feld '${field.label || field.name}' ist ein Pflichtfeld.`);
+        const val = ticketData[field.name];
+        const hasVal = val !== undefined && val !== null && val !== '';
+        const shouldCheckValue = modifiedFields === null || modifiedFields.has(field.name);
+
+        if (field.required && field.visible !== false && !hasVal) {
+            errors.push(`Das Feld '${field.label || field.name}' ist ein Pflichtfeld.`);
+        }
+
+        // M2 / N18: Server-side Date, Time & numeric format validation
+        if (shouldCheckValue && hasVal && field.type === 'Date' && !isValidIsoDate(val)) {
+            errors.push(`Ungültiges Datum für '${field.label || field.name}' (erwartet YYYY-MM-DD).`);
+        }
+        if (shouldCheckValue && hasVal && field.type === 'Time' && !isValidTimeHHMM(val)) {
+            errors.push(`Ungültige Uhrzeit für '${field.label || field.name}' (erwartet HH:mm).`);
+        }
+        if (shouldCheckValue && hasVal && (field.type === 'Integer' || field.type === 'Lesson') && (typeof val !== 'number' || !Number.isInteger(val))) {
+            errors.push(`Ungültige Ganzzahl für '${field.label || field.name}'.`);
+        }
+        if (shouldCheckValue && hasVal && field.type === 'Decimal' && (typeof val !== 'number' || !Number.isFinite(val))) {
+            errors.push(`Ungültige Zahl für '${field.label || field.name}'.`);
+        }
+
+        // H3-Rest: Server-side Select options allowlist
+        if (shouldCheckValue && hasVal && field.type === 'Select' && Array.isArray(field.options) && field.options.length > 0) {
+            const allowedOpts = new Set(field.options.map(o => (o && typeof o === 'object') ? o.value : o));
+            const invalid = field.multiple === true
+                ? (!Array.isArray(val) || val.some(v => !allowedOpts.has(v)))
+                : !allowedOpts.has(val);
+            if (invalid) {
+                errors.push(`Ungültige Auswahl für '${field.label || field.name}'.`);
+            }
+        }
+
+        // H3-Rest / N37: Server-side Termin room allowlist and time range check
+        if (shouldCheckValue && hasVal && field.type === 'Termin') {
+            if (typeof val !== 'object' || Array.isArray(val)) {
+                errors.push(`Ungültiger Termin für '${field.label || field.name}'.`);
+            } else {
+                if (Array.isArray(field.rooms) && field.rooms.length > 0 && (!val.room || !field.rooms.includes(val.room))) {
+                    errors.push(`Ungültiger Raum '${val.room || ''}' für '${field.label || field.name}'.`);
+                }
+                if (!isValidTimeHHMM(val.start) || !isValidTimeHHMM(val.end) || val.start >= val.end) {
+                    errors.push(`Ungültiger Zeitraum für '${field.label || field.name}'.`);
+                }
+            }
+        }
+
+        // ObjectArray sub-field Select allowlist (e.g. Konferenz participant status)
+        if (shouldCheckValue && hasVal && field.type === 'ObjectArray' && Array.isArray(val) && Array.isArray(field.items?.fields)) {
+            for (const sf of field.items.fields) {
+                if (sf.type === 'Select' && Array.isArray(sf.options) && sf.options.length > 0) {
+                    const allowedSub = new Set(sf.options.map(o => (o && typeof o === 'object') ? o.value : o));
+                    if (val.some(row => row && row[sf.name] !== undefined && row[sf.name] !== null && row[sf.name] !== '' && !allowedSub.has(row[sf.name]))) {
+                        errors.push(`Ungültige Auswahl für '${sf.label || sf.name}' in '${field.label || field.name}'.`);
+                    }
+                }
             }
         }
 
         // H5: Server-side group membership check for User fields with configured groups
         if (
+            shouldCheckValue &&
             field.type === 'User' &&
             Array.isArray(field.groups) &&
             field.groups.length > 0 &&
@@ -516,15 +661,16 @@ function validateTicket(ticketData, workflow, formFields = null, user = null, ac
     }
 
     if (asyncTasks.length > 0) {
-        return Promise.all(asyncTasks).then(() => ({
-            isValid: errors.length === 0,
-            errors
-        }));
+        return Promise.all(asyncTasks).then(() => {
+            const uniqueErrors = [...new Set(errors)];
+            return { isValid: uniqueErrors.length === 0, errors: uniqueErrors };
+        });
     }
 
+    const uniqueErrors = [...new Set(errors)];
     return {
-        isValid: errors.length === 0,
-        errors
+        isValid: uniqueErrors.length === 0,
+        errors: uniqueErrors
     };
 }
 

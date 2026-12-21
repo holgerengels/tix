@@ -89,6 +89,7 @@ async function runSubscriptionCheck() {
         ).lean();
 
         for (const sub of subscriptions) {
+            try {
             const subUserLower = (sub.userId || '').toLowerCase();
             const user = users.find(u => (u.username || '').toLowerCase() === subUserLower);
             const userGroups = [...(user && Array.isArray(user.groups) ? user.groups : [])];
@@ -143,16 +144,17 @@ async function runSubscriptionCheck() {
                             wf.workflow.forEach(state => {
                                 const releavantActions = (state.actions || []).filter(action => {
                                     if (action.optional) return false;
-                                    const hasGroupAccess = action.groups.some(g => userGroups.includes(g));
-                                    const hasAssigneeAccess = action.groups.includes('@assignee');
+                                    const groups = action.groups || [];
+                                    const hasGroupAccess = groups.some(g => userGroups.includes(g));
+                                    const hasAssigneeAccess = groups.includes('@assignee');
                                     return hasGroupAccess || hasAssigneeAccess;
                                 });
 
                                 if (releavantActions.length > 0) {
                                     const condition = { type: wf.type, state: { $in: state.states } };
-                                    if (releavantActions.some(a => a.groups.some(g => userGroups.includes(g)))) {
+                                    if (releavantActions.some(a => (a.groups || []).some(g => userGroups.includes(g)))) {
                                         conditions.push(condition);
-                                    } else if (releavantActions.some(a => a.groups.includes('@assignee'))) {
+                                    } else if (releavantActions.some(a => (a.groups || []).includes('@assignee'))) {
                                         conditions.push({ ...condition, assignee: subUserLower });
                                     }
                                 }
@@ -248,6 +250,9 @@ async function runSubscriptionCheck() {
                 );
             } else {
                 console.log(`[SubscriptionWorker] No changes for subscription '${sub.name}' (User: ${sub.userId}), skipping notification`);
+            }
+            } catch (subErr) {
+                console.error(`[SubscriptionWorker] Error processing subscription '${sub?.name}' (User: ${sub?.userId}):`, subErr.message || subErr);
             }
         }
     } catch (error) {

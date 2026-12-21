@@ -686,13 +686,13 @@ describe('Security and Authorization', () => {
         expect(createRes.status).toBe(201);
         const initialVersion = createRes.body.__v;
 
-        // Another user modifies the ticket in the meantime (e.g. cancels it)
-        const cancelRes = await request(app)
+        // Another user modifies the ticket in the meantime (moves it to offen.inArbeit)
+        const workRes = await request(app)
             .post(`/api/tickets/${createRes.body._id}/action`)
-            .set('Authorization', `Bearer ${tokens.lehrer1}`)
-            .send({ actionName: 'stornieren' });
-        expect(cancelRes.status).toBe(200);
-        expect(cancelRes.body.__v).toBeGreaterThan(initialVersion);
+            .set('Authorization', `Bearer ${tokens.netzwerker}`)
+            .send({ actionName: 'bearbeiten', formButtonName: 'in Arbeit' });
+        expect(workRes.status).toBe(200);
+        expect(workRes.body.__v).toBeGreaterThan(initialVersion);
 
         // Stale edit from EditView carrying old __v must fail with 409 instead of reverting state/data
         const staleEditRes = await request(app)
@@ -708,13 +708,13 @@ describe('Security and Authorization', () => {
             });
         expect(staleEditRes.status).toBe(409);
 
-        // Fresh edit with current __v succeeds (and still cannot overwrite state)
+        // Fresh edit with current __v succeeds on open ticket (and still cannot overwrite state)
         const freshEditRes = await request(app)
             .post(`/api/tickets/${createRes.body._id}/action`)
             .set('Authorization', `Bearer ${tokens.netzwerker}`)
             .send({
                 actionName: 'editieren',
-                __v: cancelRes.body.__v,
+                __v: workRes.body.__v,
                 formData: {
                     title: 'Aktuelle Bearbeitung',
                     state: 'offen.neu'
@@ -722,7 +722,24 @@ describe('Security and Authorization', () => {
             });
         expect(freshEditRes.status).toBe(200);
         expect(freshEditRes.body.title).toBe('Aktuelle Bearbeitung');
-        expect(freshEditRes.body.state).toBe('geschlossen.storniert');
+        expect(freshEditRes.body.state).toBe('offen.inArbeit');
+
+        // N24: Once closed (geschlossen.*), editieren is blocked with 409 even with fresh __v
+        const cancelRes = await request(app)
+            .post(`/api/tickets/${createRes.body._id}/action`)
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({ actionName: 'stornieren' });
+        expect(cancelRes.status).toBe(200);
+
+        const closedEditRes = await request(app)
+            .post(`/api/tickets/${createRes.body._id}/action`)
+            .set('Authorization', `Bearer ${tokens.admin}`)
+            .send({
+                actionName: 'editieren',
+                __v: cancelRes.body.__v,
+                formData: { title: 'Nachträgliche Änderung' }
+            });
+        expect(closedEditRes.status).toBe(409);
     });
 
     it('should enforce assignee group membership on Außerunterrichtliche Veranstaltung while allowing AL/SL self-applications (H5)', async () => {
@@ -992,6 +1009,469 @@ describe('Security and Authorization', () => {
         expect(unsubRes.status).toBe(200);
         const remainingSubs = await PushSubscription.countDocuments({ userId: 'lehrer1' });
         expect(remainingSubs).toBe(0);
+    });
+
+    it('should reject exp-less JWTs, hide X-Powered-By, enforce unique Ticket.id, and harden notificationUri (Paket A: K1, H8, M23, N31)', async () => {
+        const jwt = require('jsonwebtoken');
+        const authMod = require('../src/auth');
+        const Ticket = require('../src/models/ticket');
+
+        // N31: X-Powered-By header must be disabled
+        const pingRes = await request(app).get('/api/tickets');
+        expect(pingRes.headers['x-powered-by']).toBeUndefined();
+
+        // K1-Rest: JWT signed with real secret but missing `exp` claim must be rejected
+        const expLessToken = jwt.sign(
+            { username: 'admin', groups: ['Administration'] },
+            authMod._testSecrets.SECRET_KEY,
+            { algorithm: 'HS256' }
+        );
+        const expLessRes = await request(app)
+            .get('/api/tickets')
+            .set('Authorization', `Bearer ${expLessToken}`);
+        expect(expLessRes.status).toBe(401);
+
+        // H8-Rest: Unique sparse index on Ticket.id rejects duplicate human-readable IDs
+        await Ticket.syncIndexes();
+        await Ticket.create({ id: 'DUP-1', type: 'IT-Ticket', title: 'First', creator: 'lehrer1', state: 'offen.neu' });
+        await expect(
+            Ticket.create({ id: 'DUP-1', type: 'IT-Ticket', title: 'Second', creator: 'lehrer2', state: 'offen.neu' })
+        ).rejects.toThrow();
+
+        // M23: normalizeNotificationUri blocks semicolon recipient lists, >3 channels, and `test:` outside test mode
+        expect(() => authMod.normalizeNotificationUri('mailto:a@schule.de;b@extern.org')).toThrow();
+        expect(() => authMod.normalizeNotificationUri('mailto:a@s.de, mailto:b@s.de, mailto:c@s.de, mailto:d@s.de')).toThrow(/Maximal 3/);
+        expect(authMod.normalizeNotificationUri('mailto:a@s.de, mailto:a@s.de')).toBe('mailto:a@s.de');
+
+        const origEnv = process.env.NODE_ENV;
+        process.env.NODE_ENV = 'production';
+        try {
+            expect(() => authMod.normalizeNotificationUri('test:lehrer1@local')).toThrow(/Unbekanntes Protokoll/);
+        } finally {
+            process.env.NODE_ENV = origEnv;
+        }
+    });
+
+    it('should sanitize subfields/types and validate Date, Select, Termin rooms, form validations, and subscription limits (Paket B)', async () => {
+        const { sanitizeFieldValue } = require('../src/validation');
+        const Subscription = require('../src/models/subscription');
+
+        // 1. Sanitization: Termin/Attachments/ObjectArray strip unknown subkeys; Time/Lesson/Lessons/Decimal normalize cleanly
+        expect(sanitizeFieldValue({ type: 'Termin' }, { room: 'Raum 318 (Konferenz)', start: '9:05', end: '10:00', evil: 'inject' }))
+            .toEqual({ room: 'Raum 318 (Konferenz)', start: '09:05', end: '10:00' });
+        expect(sanitizeFieldValue({ type: 'Attachments' }, [{ fileId: 'abc', filename: 'a.pdf', size: '1234', extra: true }]))
+            .toEqual([{ fileId: 'abc', filename: 'a.pdf', size: 1234 }]);
+        expect(sanitizeFieldValue({ type: 'Lessons' }, { min: '2', max: '5', extra: 99 }))
+            .toEqual({ min: 2, max: 5 });
+        expect(sanitizeFieldValue({ type: 'Lesson' }, '4')).toBe(4);
+        expect(sanitizeFieldValue({ type: 'Decimal' }, '12,50')).toBe(12.5);
+        expect(sanitizeFieldValue({ type: 'Time' }, '8:30')).toBe('08:30');
+        expect(sanitizeFieldValue(
+            { type: 'ObjectArray', items: { fields: [{ name: 'name', type: 'User' }, { name: 'status', type: 'Select' }] } },
+            [{ name: 'lehrer1', status: 'eingeladen', hacked: 'x' }]
+        )).toEqual([{ name: 'lehrer1', status: 'eingeladen' }]);
+
+        // 2. M2/N18: Invalid Date format or impossible calendar date (e.g. Feb 31) rejected with 400
+        const badDateRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({
+                type: 'Krankmeldung',
+                dateFrom: '2026-02-31',
+                dateUntil: '2026-03-01',
+                who: 'Ich selbst'
+            });
+        expect(badDateRes.status).toBe(400);
+        expect(badDateRes.body.message).toContain('Ungültiges Datum');
+
+        const isoDateTimeRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({
+                type: 'Krankmeldung',
+                dateFrom: '2099-05-10T10:00:00Z',
+                dateUntil: '2099-05-10',
+                who: 'Ich selbst'
+            });
+        expect(isoDateTimeRes.status).toBe(400);
+        expect(isoDateTimeRes.body.message).toContain('Ungültiges Datum');
+
+        // 3. H3-Rest: Select option allowlist rejects unconfigured option values
+        const badSelectRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({
+                type: 'IT-Ticket',
+                title: 'Test',
+                description: 'Beschreibung',
+                category: 'NichtKonfigurierteKategorie'
+            });
+        expect(badSelectRes.status).toBe(400);
+        expect(badSelectRes.body.message).toContain('Ungültige Auswahl');
+
+        // 4. H3-Rest / N37: Termin.room allowlist rejects non-bookable calendars (e.g. 'Schule')
+        const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+        const badRoomRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({
+                type: 'Raumreservierung',
+                title: 'Fremder Kalender',
+                date: tomorrow,
+                termin: { room: 'Schule', start: '09:00', end: '10:00' }
+            });
+        expect(badRoomRes.status).toBe(400);
+        expect(badRoomRes.body.message).toContain('Ungültiger Raum');
+
+        // 5. H3-Rest: Action forms evaluate merged formDef.fields & formDef.validations (e.g. Stundenplan -> anVertretungsplanung)
+        const stpCreate = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.stundenplaner}`)
+            .send({
+                type: 'Stundenplan-Ticket',
+                title: 'Form Validation Test',
+                description: 'Test',
+                day: 'Montag',
+                lessons: { min: 1, max: 2 }
+            });
+        expect(stpCreate.status).toBe(201);
+        expect(stpCreate.body.lessons).toEqual({ min: 1, max: 2 });
+
+        const badFormValRes = await request(app)
+            .post(`/api/tickets/${stpCreate.body._id}/action`)
+            .set('Authorization', `Bearer ${tokens.stundenplaner}`)
+            .send({
+                actionName: 'an Vertretungsplanung',
+                formButtonName: 'übergeben',
+                formData: {
+                    dateFrom: '2099-06-15',
+                    lessonFrom: 1,
+                    dateUntil: '2099-06-10',
+                    lessonUntil: 2
+                }
+            });
+        expect(badFormValRes.status).toBe(400);
+        expect(badFormValRes.body.message).toContain('Datum von kann nicht nach Datum bis liegen');
+
+        // 6. Subscription name length and per-user subscription count cap
+        const longNameRes = await request(app)
+            .post('/api/settings/subscriptions')
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({ name: 'x'.repeat(101), filter: { states: ['offen'] } });
+        expect(longNameRes.status).toBe(400);
+
+        await Subscription.insertMany(
+            Array.from({ length: 25 }, (_, i) => ({
+                userId: 'lehrer1',
+                name: `Abo ${i}`,
+                filter: { states: ['offen'] },
+                lastMatchingTickets: []
+            }))
+        );
+        const overLimitRes = await request(app)
+            .post('/api/settings/subscriptions')
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({ name: 'Abo 26', filter: { states: ['offen'] } });
+        expect(overLimitRes.status).toBe(400);
+        expect(overLimitRes.body.message).toContain('Maximale Anzahl');
+    });
+
+    it('should preserve reassigned Schulleitung assignee on multi-day AUV and prevent bot cascade cycles (Paket C: H5-Ergänzung, M20)', async () => {
+        const Ticket = require('../src/models/ticket');
+        const { cascadeAction } = require('../src/bots');
+
+        // H5-Ergänzung: Multi-day AUV assigns slUsers[0] when assignee is not in Schulleitung,
+        // and preserves an assignee who IS in Schulleitung on reassignment
+        const User = require('../src/models/user');
+        await User.create({
+            username: 'stellvertreter',
+            displayName: 'Stellv. Schulleitung',
+            groups: ['Schulleitung', 'Lehrkräfte'],
+            lastSeenInLdap: new Date()
+        });
+
+        const day1 = new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10);
+        const day2 = new Date(Date.now() + 12 * 86400000).toISOString().slice(0, 10);
+        const auvRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({
+                type: 'Außerunterrichtliche Veranstaltung',
+                title: 'Studienfahrt Berlin',
+                dateFrom: day1,
+                lessonFrom: 1,
+                dateUntil: day2,
+                lessonUntil: 6,
+                location: 'Berlin',
+                estimatedCosts: '5000 €',
+                estimatedCostsPerStudent: '250 €',
+                students: 'KS1 (20 SuS)',
+                colleaguesAgree: true,
+                acrossDepartments: true,
+                assignee: 'abteilungsleiter'
+            });
+        expect(auvRes.status).toBe(201);
+        const authMod = require('../src/auth');
+        const slUsers = await authMod.getUsers(['Schulleitung']);
+        const otherSl = slUsers.find(u => u.username !== auvRes.body.assignee)?.username || 'stellvertreter';
+
+        const reassignRes = await request(app)
+            .post(`/api/tickets/${auvRes.body._id}/action`)
+            .set('Authorization', `Bearer ${tokens.schulleiter}`)
+            .send({
+                actionName: 'zuweisen',
+                formData: { assignee: otherSl }
+            });
+        expect(reassignRes.status).toBe(200);
+        expect(reassignRes.body.assignee).toBe(otherSl);
+
+        // M20: Cyclic parentTicket references must terminate without infinite recursion
+        const cycA = await Ticket.create({
+            id: 'CYC-1',
+            type: 'Bewirtungsauftrag',
+            title: 'Cycle A',
+            creator: 'lehrer1',
+            state: 'offen.neu',
+            parentTicket: 'CYC-2'
+        });
+        const cycB = await Ticket.create({
+            id: 'CYC-2',
+            type: 'Bewirtungsauftrag',
+            title: 'Cycle B',
+            creator: 'lehrer1',
+            state: 'offen.neu',
+            parentTicket: 'CYC-1'
+        });
+
+        await cascadeAction(cycA, 'stornieren');
+        const reloadedB = await Ticket.findById(cycB._id);
+        expect(reloadedB.state).toBe('geschlossen.storniert');
+    });
+
+    it('should isolate test DB URIs reliably and ignore non-workflow JSONs in config/ (Paket D: N14, N19)', () => {
+        const fs = require('fs');
+        const connectDB = require('../src/db');
+        const workflowEngine = require('../src/workflow');
+
+        // N19: toTestMongoUri appends _test regardless of query string or custom DB name
+        expect(connectDB.toTestMongoUri('mongodb://admin:pw@localhost:27017/tickets?authSource=admin'))
+            .toBe('mongodb://admin:pw@localhost:27017/tickets_test?authSource=admin');
+        expect(connectDB.toTestMongoUri('mongodb://localhost:27017/prod'))
+            .toBe('mongodb://localhost:27017/prod_test');
+        expect(connectDB.toTestMongoUri('mongodb://localhost:27017'))
+            .toBe('mongodb://localhost:27017/tickets_test');
+        expect(connectDB.toTestMongoUri('mongodb://localhost:27017/tickets_test?authSource=admin'))
+            .toBe('mongodb://localhost:27017/tickets_test?authSource=admin');
+
+        // N14: Non-workflow JSON files in config/ must not be loaded into workflows map
+        const origReaddir = fs.readdirSync;
+        const origReadFile = fs.readFileSync;
+        try {
+            const realFiles = origReaddir(require('path').join(__dirname, '../../config'));
+            jest.spyOn(fs, 'readdirSync').mockReturnValue([...realFiles, 'paedml.json']);
+            jest.spyOn(fs, 'readFileSync').mockImplementation((p, enc) => {
+                if (String(p).endsWith('paedml.json')) {
+                    return JSON.stringify({ secret: 'top-secret', bindPass: '12345' });
+                }
+                return origReadFile(p, enc);
+            });
+
+            workflowEngine.loadWorkflows();
+            const loaded = workflowEngine.getWorkflows();
+            expect(loaded.undefined).toBeUndefined();
+            expect(Object.values(loaded).every(wf => typeof wf.type === 'string' && Array.isArray(wf.workflow))).toBe(true);
+        } finally {
+            fs.readdirSync.mockRestore?.();
+            fs.readFileSync.mockRestore?.();
+            workflowEngine.loadWorkflows();
+        }
+    });
+
+    it('should cover regression audit fixes: CSP unsafe-eval, cross-team handover with assignee, AUV post-approval assignment, concurrent bots, Boolean/Integer edge cases, and untouched field tolerance', async () => {
+        const Ticket = require('../src/models/ticket');
+        const { sanitizeFieldValue, filterWritableFields } = require('../src/validation');
+        const { runBotsForTicket } = require('../src/bots');
+        const workflowEngine = require('../src/workflow');
+
+        // 1. CSP allows 'unsafe-eval' for frontend new Function() evaluator while keeping 'unsafe-inline' out of script-src
+        const cspRes = await request(app).get('/api/tickets');
+        const csp = cspRes.headers['content-security-policy'] || '';
+        expect(csp).toContain("script-src 'self' 'unsafe-eval'");
+        expect(csp).not.toMatch(/script-src[^;]*'unsafe-inline'/);
+
+        // 2. Sanitization edge cases: Boolean("false") === false, coerceInteger("   ") === '', dot-notation Termin folding
+        expect(sanitizeFieldValue({ type: 'Boolean' }, 'false')).toBe(false);
+        expect(sanitizeFieldValue({ type: 'Boolean' }, '0')).toBe(false);
+        expect(sanitizeFieldValue({ type: 'Boolean' }, 'true')).toBe(true);
+        expect(sanitizeFieldValue({ type: 'Integer' }, '   ')).toBe('');
+        expect(sanitizeFieldValue({ type: 'Time' }, '14:00:00')).toBe('14:00');
+
+        const rrWf = workflowEngine.getWorkflowForType('Raumreservierung');
+        const folded = filterWritableFields({
+            title: 'Dot Termin',
+            date: '2099-05-10',
+            'termin.room': 'Raum 318 (Konferenz)',
+            'termin.start': '9:00',
+            'termin.end': '10:00'
+        }, rrWf, { ticketContext: { type: 'Raumreservierung' } });
+        expect(folded.termin).toEqual({ room: 'Raum 318 (Konferenz)', start: '09:00', end: '10:00' });
+
+        // Numeric validation rejects non-numeric strings on Integer fields
+        const badIntRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({
+                type: 'Bewirtungsauftrag',
+                title: 'Kaffee',
+                eventType: 'intern',
+                date: '2099-05-10',
+                numberOfPersons: 'viele',
+                room: 'Raum 318'
+            });
+        expect(badIntRes.status).toBe(400);
+        expect(badIntRes.body.message).toContain('Ungültige Ganzzahl');
+
+        // 3. Cross-team conversion (Stundenplan <-> Vertretungsplan) succeeds even when assignee was set
+        const today = new Date().toISOString().slice(0, 10);
+        const stpRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.stundenplaner}`)
+            .send({
+                type: 'Stundenplan-Ticket',
+                title: 'Übergabe mit Assignee',
+                description: 'Bitte übernehmen',
+                day: 'Dienstag',
+                lessons: { min: 1, max: 2 },
+                assignee: 'stundenplaner'
+            });
+        expect(stpRes.status).toBe(201);
+        expect(stpRes.body.assignee).toBe('stundenplaner');
+
+        const toVrpRes = await request(app)
+            .post(`/api/tickets/${stpRes.body._id}/action`)
+            .set('Authorization', `Bearer ${tokens.stundenplaner}`)
+            .send({
+                actionName: 'an Vertretungsplanung',
+                formButtonName: 'übergeben',
+                formData: {
+                    dateFrom: today,
+                    lessonFrom: 1,
+                    lessonUntil: 2
+                }
+            });
+        expect(toVrpRes.status).toBe(200);
+        expect(toVrpRes.body.type).toBe('Vertretungsplan-Ticket');
+        expect(toVrpRes.body.assignee).toBe('');
+
+        // Assign to vertretungsplaner, then hand back to Stundenplanung
+        const assignVrp = await request(app)
+            .post(`/api/tickets/${stpRes.body._id}/action`)
+            .set('Authorization', `Bearer ${tokens.vertretungsplaner}`)
+            .send({ actionName: 'zuweisen', formData: { assignee: 'vertretungsplaner' } });
+        expect(assignVrp.status).toBe(200);
+
+        const backToStp = await request(app)
+            .post(`/api/tickets/${stpRes.body._id}/action`)
+            .set('Authorization', `Bearer ${tokens.vertretungsplaner}`)
+            .send({ actionName: 'an Stundenplanung' });
+        expect(backToStp.status).toBe(200);
+        expect(backToStp.body.type).toBe('Stundenplan-Ticket');
+        expect(backToStp.body.assignee).toBe('');
+
+        // 4. AUV post-approval: Vertretungsplanung can both process without changing AL assignee AND reassign to Vertretungsplanung
+        const futureDay = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
+        const auvCreate = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({
+                type: 'Außerunterrichtliche Veranstaltung',
+                title: 'Exkursion Kunsthalle',
+                dateFrom: futureDay,
+                lessonFrom: 1,
+                dateUntil: futureDay,
+                lessonUntil: 4,
+                location: 'Stuttgart',
+                estimatedCosts: '100 €',
+                estimatedCostsPerStudent: '5 €',
+                students: 'BK1 (20 SuS)',
+                colleaguesAgree: true,
+                acrossDepartments: false,
+                assignee: 'abteilungsleiter'
+            });
+        expect(auvCreate.status).toBe(201);
+
+        const auvApprove = await request(app)
+            .post(`/api/tickets/${auvCreate.body._id}/action`)
+            .set('Authorization', `Bearer ${tokens.abteilungsleiter}`)
+            .send({ actionName: 'genehmigen' });
+        expect(auvApprove.status).toBe(200);
+        expect(auvApprove.body.state).toBe('offen.genehmigt');
+
+        // Vertretungsplanung can set 'in Arbeit' even while historical assignee is still 'abteilungsleiter'
+        const auvWork = await request(app)
+            .post(`/api/tickets/${auvCreate.body._id}/action`)
+            .set('Authorization', `Bearer ${tokens.vertretungsplaner}`)
+            .send({
+                actionName: 'bearbeiten',
+                formButtonName: 'in Arbeit',
+                formData: { assignee: 'abteilungsleiter', badges: [] }
+            });
+        expect(auvWork.status).toBe(200);
+        expect(auvWork.body.state).toBe('offen.inArbeit');
+
+        // Vertretungsplanung can assign to vertretungsplaner via zuweisen, while assigning to regular teacher fails
+        const auvAssignOk = await request(app)
+            .post(`/api/tickets/${auvCreate.body._id}/action`)
+            .set('Authorization', `Bearer ${tokens.vertretungsplaner}`)
+            .send({ actionName: 'zuweisen', formData: { assignee: 'vertretungsplaner' } });
+        expect(auvAssignOk.status).toBe(200);
+        expect(auvAssignOk.body.assignee).toBe('vertretungsplaner');
+
+        const auvAssignBad = await request(app)
+            .post(`/api/tickets/${auvCreate.body._id}/action`)
+            .set('Authorization', `Bearer ${tokens.vertretungsplaner}`)
+            .send({ actionName: 'zuweisen', formData: { assignee: 'lehrer1' } });
+        expect(auvAssignBad.status).toBe(400);
+
+        // 5. Untouched former-employee assignee does not block @creator from cancelling an old ticket
+        const legacyIt = await Ticket.create({
+            id: 'ITT-999',
+            type: 'IT-Ticket',
+            title: 'Alt-Ticket',
+            description: 'Test',
+            category: 'Hardware',
+            location: 'Kein Raum',
+            creator: 'lehrer1',
+            assignee: 'ausgeschiedener_kollege',
+            state: 'offen.neu'
+        });
+        const cancelLegacy = await request(app)
+            .post(`/api/tickets/${legacyIt._id}/action`)
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({ actionName: 'stornieren' });
+        expect(cancelLegacy.status).toBe(200);
+        expect(cancelLegacy.body.state).toBe('geschlossen.storniert');
+
+        // 6. >6 concurrent runBotsForTicket calls execute independently (AsyncLocalStorage per chain)
+        const concurrentConfs = await Promise.all(
+            Array.from({ length: 8 }, (_, idx) =>
+                Ticket.create({
+                    id: `KNF-CONC-${idx}`,
+                    type: 'Konferenz',
+                    title: `Parallel Konferenz ${idx}`,
+                    date: futureDay,
+                    timeStart: '14:00',
+                    timeEnd: '15:00',
+                    calendarMode: 'none',
+                    creator: 'schulleiter',
+                    state: 'offen.neu'
+                })
+            )
+        );
+        await Promise.all(concurrentConfs.map(t => runBotsForTicket(t)));
+        const reloadedConfs = await Ticket.find({ id: { $regex: /^KNF-CONC-/ } });
+        expect(reloadedConfs).toHaveLength(8);
+        expect(reloadedConfs.every(t => t.state === 'offen.eingetragen')).toBe(true);
     });
 });
 

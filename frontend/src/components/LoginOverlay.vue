@@ -67,7 +67,7 @@ const handleLogin = async () => {
         }
         
     } catch (err) {
-        console.error(err);
+        // N29: Never log the raw AxiosError object (contains request body with plaintext password)
         error.value = 'Ungültige Anmeldedaten';
     } finally {
         loading.value = false;

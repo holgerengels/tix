@@ -34,7 +34,7 @@ const ticketSchema = new mongoose.Schema({
     timestamps: { createdAt: 'created', updatedAt: 'updated' }
 }); // Allow arbitrary additional fields
 
-ticketSchema.index({ id: 1 });
+ticketSchema.index({ id: 1 }, { unique: true, sparse: true });
 ticketSchema.index({ type: 1, state: 1 });
 ticketSchema.index({ creator: 1 });
 ticketSchema.index({ assignee: 1 });

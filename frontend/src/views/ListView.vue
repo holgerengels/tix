@@ -53,7 +53,7 @@
                                     :title="isTicketStarred(ticket) ? 'Favorit entfernen' : 'Zu Favoriten hinzufügen'"
                                     @click.stop.prevent="toggleTicketStar(ticket)"
                                 ></wa-icon>
-                                <router-link :to="'/tickets/' + ticket.id + '/view'" @click.stop class="ticket-link">
+                                <router-link :to="'/tickets/' + encodeURIComponent(ticket.id) + '/view'" @click.stop class="ticket-link">
                                     {{ ticket.id }}
                                 </router-link>
                             </span>
@@ -363,11 +363,11 @@ const handleAction = async (ticket, action) => {
         duplicateAction.value = action;
         showDuplicateDialog.value = true;
     } else if (action.form === 'read') {
-        router.push(`/tickets/${ticket.id}/view`);
+        router.push(`/tickets/${encodeURIComponent(ticket.id)}/view`);
     } else if (action.form === 'edit') {
-        router.push(`/tickets/${ticket.id}/edit`);
+        router.push(`/tickets/${encodeURIComponent(ticket.id)}/edit`);
     } else if (action.form) {
-        router.push(`/tickets/${ticket.id}/action/${action.name}`);
+        router.push(`/tickets/${encodeURIComponent(ticket.id)}/action/${encodeURIComponent(action.name)}`);
     } else {
         // Direct execution
         executeAction(ticket, action);

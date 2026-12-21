@@ -8,6 +8,9 @@ const workflowScriptCache = new Map();
 
 const loadWorkflows = () => {
     workflowScriptCache.clear();
+    for (const key of Object.keys(workflows)) {
+        delete workflows[key];
+    }
     try {
         const files = fs.readdirSync(configDir);
 
@@ -30,6 +33,10 @@ const loadWorkflows = () => {
                 const content = fs.readFileSync(path.join(configDir, file), 'utf8');
                 try {
                     const workflow = JSON.parse(content);
+                    if (!workflow || typeof workflow !== 'object' || typeof workflow.type !== 'string' || !workflow.type.trim() || !Array.isArray(workflow.workflow)) {
+                        console.warn(`Skipping non-workflow JSON file in config/: ${file}`);
+                        return;
+                    }
 
                     // 2. Merge fields: Standard fields first, then specific fields
                     // Using a map to allow overriding standard fields if needed (by name)

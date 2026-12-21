@@ -69,7 +69,8 @@ import { toast, confirm } from '../composables/useToast';
 const props = defineProps({
   modelValue: { type: Array, default: () => [] },
   readonly: { type: Boolean, default: false },
-  label: { type: String, default: 'Anhänge' }
+  label: { type: String, default: 'Anhänge' },
+  ticketId: { type: String, default: '' }
 });
 
 const emit = defineEmits(['update:modelValue']);
@@ -245,24 +246,48 @@ const downloadAttachment = async (file) => {
   }
 };
 
+const removeLocalAttachment = (file) => {
+  if (thumbnails.value[file.fileId]) {
+    URL.revokeObjectURL(thumbnails.value[file.fileId]);
+    delete thumbnails.value[file.fileId];
+  }
+  emit('update:modelValue', files.value.filter(f => f.fileId !== file.fileId));
+};
+
 const deleteAttachment = async (file) => {
   if (!await confirm(`"${file.filename}" wirklich löschen?`)) return;
 
+  // In an unsaved draft (e.g. reopened ticket), inherited attachments from another user
+  // belong to the archived predecessor and must only be unlinked locally from this draft.
+  const currentUsername = (() => {
+    try {
+      return (JSON.parse(localStorage.getItem('user') || '{}').username || '').toLowerCase();
+    } catch (_) {
+      return '';
+    }
+  })();
+  const fileOwner = (file.uploadedBy || '').toLowerCase();
+  if (!props.ticketId && fileOwner && fileOwner !== currentUsername) {
+    removeLocalAttachment(file);
+    return;
+  }
+
   try {
-    const res = await fetch(`/api/attachments/${file.fileId}`, {
+    const query = props.ticketId ? `?ticketId=${encodeURIComponent(props.ticketId)}` : '';
+    const res = await fetch(`/api/attachments/${encodeURIComponent(file.fileId)}${query}`, {
       method: 'DELETE',
       headers: getAuthHeaders()
     });
 
-    if (!res.ok) throw new Error(await res.text());
-
-    // Clean up thumbnail
-    if (thumbnails.value[file.fileId]) {
-      URL.revokeObjectURL(thumbnails.value[file.fileId]);
-      delete thumbnails.value[file.fileId];
+    // If unlinking an inherited attachment on an unsaved draft hits 403 archive protection, unlink locally
+    if (!props.ticketId && res.status === 403) {
+      removeLocalAttachment(file);
+      return;
     }
 
-    emit('update:modelValue', files.value.filter(f => f.fileId !== file.fileId));
+    if (!res.ok) throw new Error(await res.text());
+
+    removeLocalAttachment(file);
   } catch (err) {
     console.error('Delete error:', err);
     toast.error('Löschen fehlgeschlagen: ' + err.message);

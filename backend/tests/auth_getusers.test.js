@@ -119,7 +119,7 @@ describe('auth.getUsers & auth.getGroups in LDAP mode (devmode: false)', () => {
         expect(groups).toEqual(['Hausmeister', 'Lehrkräfte', 'Netzwerkteam']);
     });
 
-    it('bypasses cache when forceFetch is true and enriches missing employeeId from MongoDB', async () => {
+    it('bypasses cache when forceFetch is true, enables LDAP paging (N40), and does NOT derive employeeId from notificationUri (M24)', async () => {
         setupLdapEntries([
             {
                 sAMAccountName: 'lehrer1',
@@ -130,20 +130,30 @@ describe('auth.getUsers & auth.getGroups in LDAP mode (devmode: false)', () => {
         ]);
         mockUserFind.mockReturnValue({
             lean: jest.fn().mockResolvedValue([
-                { username: 'lehrer1', notificationUri: 'nctalk:m.mustermann' }
+                { username: 'lehrer1', notificationUri: 'nctalk:schulleiter' }
             ])
         });
 
         const first = await auth.getUsers(['Lehrkräfte'], false);
-        expect(first[0].employeeId).toBe('m.mustermann');
+        // M24: self-set notificationUri must never populate employeeId
+        expect(first[0].employeeId).toBe('');
+        // N40: paged search enabled
+        expect(mockSearch.mock.calls[0][1].paged).toEqual({ pageSize: 500 });
         expect(mockSearch).toHaveBeenCalledTimes(1);
 
+        // Explicit employeeId stored in MongoDB is still preserved
+        mockUserFind.mockReturnValue({
+            lean: jest.fn().mockResolvedValue([
+                { username: 'lehrer1', employeeId: 'm.mustermann', notificationUri: 'nctalk:schulleiter' }
+            ])
+        });
         const forced = await auth.getUsers([], true);
         expect(mockSearch).toHaveBeenCalledTimes(2);
         expect(forced).toHaveLength(1);
+        expect(forced[0].employeeId).toBe('m.mustermann');
     });
 
-    it('falls back to MongoDB when LDAP fails and forceFetch is false, and does not cache empty failure', async () => {
+    it('falls back to MongoDB when LDAP fails and forceFetch is false, and does not fabricate employeeId from notificationUri (M24)', async () => {
         mockBind.mockImplementation((dn, pw, cb) => cb(new Error('LDAP down')));
         mockUserFind.mockReturnValue({
             lean: jest.fn().mockResolvedValue([
@@ -156,7 +166,7 @@ describe('auth.getUsers & auth.getGroups in LDAP mode (devmode: false)', () => {
             {
                 username: 'netz1',
                 displayName: 'Jens Schreiber',
-                employeeId: 'j.schreiber',
+                employeeId: '',
                 groups: ['Netzwerkteam']
             }
         ]);
@@ -297,5 +307,18 @@ describe('auth.getUsers & auth.getGroups in LDAP mode (devmode: false)', () => {
         const decodedSpecialDn = auth.decodeDN(specialDn);
         expect(decodedSpecialDn).toBe('CN=Schulz\\"Jr.\\"\\; 100%,OU=Lehrer,DC=domain,DC=local');
         expect(() => realLdap.parseDN(decodedSpecialDn)).not.toThrow();
+    });
+
+    it('rejects control chars / oversized usernames and catches synchronous ldapjs search errors immediately (K2 & N20)', async () => {
+        expect(await auth.login('user\nFakeLog: success', 'secret')).toBeNull();
+        expect(await auth.login('a'.repeat(129), 'secret')).toBeNull();
+        expect(mockBind).not.toHaveBeenCalled();
+
+        // Simulate ldapjs filter parser throwing synchronously on malformed colon filter expressions
+        mockSearch.mockImplementationOnce(() => {
+            throw new Error('Invalid search filter');
+        });
+        const res = await auth.login('weird::user', 'secret');
+        expect(res).toBeNull();
     });
 });

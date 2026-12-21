@@ -52,7 +52,18 @@ self.addEventListener('push', function (event) {
 self.addEventListener('notificationclick', function (event) {
     event.notification.close()
 
-    const urlToOpen = new URL(event.notification.data.url, self.location.origin).href
+    const rawUrl = event.notification?.data?.url || '/'
+    let targetUrl = new URL('/', self.location.origin)
+    try {
+        const candidate = new URL(String(rawUrl), self.location.origin)
+        if (candidate.origin === self.location.origin) {
+            targetUrl = candidate
+        }
+    } catch (_) {
+        // Fallback to root on malformed URL
+    }
+    const urlToOpen = targetUrl.href
+    const relativeUrl = targetUrl.pathname + targetUrl.search + targetUrl.hash
 
     event.waitUntil(
         clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
@@ -71,7 +82,7 @@ self.addEventListener('notificationclick', function (event) {
 
             // If we have an exact match, focus it and tell it to refresh
             if (matchingClient) {
-                matchingClient.postMessage({ type: 'TICKET_UPDATE', url: event.notification.data.url });
+                matchingClient.postMessage({ type: 'TICKET_UPDATE', url: relativeUrl });
                 return matchingClient.focus();
             }
             // If we have a window open but different URL, focus it and navigate

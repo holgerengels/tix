@@ -81,4 +81,45 @@ describe('InlineActionPopover.vue', () => {
         });
         expect(wrapper.emitted('done')).toBeTruthy();
     });
+
+    it('evaluates dynamic template assignee.groups based on ticket state (e.g. AUV Vertretungsplanung after approval)', async () => {
+        const workflowStore = useWorkflowStore();
+        workflowStore.config = {
+            'Außerunterrichtliche Veranstaltung': {
+                fields: [
+                    {
+                        name: 'assignee',
+                        type: 'User',
+                        groups: "{{ (ticket.state === 'offen.genehmigt' || ticket.state === 'offen.inArbeit') ? ['Vertretungsplanung'] : ['Abteilungsleitung'] }}"
+                    }
+                ]
+            }
+        };
+
+        axios.get.mockResolvedValueOnce({
+            data: [{ username: 'vertretungsplaner', displayName: 'Stefan Hoffmann', groups: ['Vertretungsplanung'] }]
+        });
+
+        const wrapper = mount(InlineActionPopover, {
+            props: {
+                ticket: {
+                    _id: 'auv1',
+                    type: 'Außerunterrichtliche Veranstaltung',
+                    state: 'offen.genehmigt',
+                    assignee: 'abteilungsleiter'
+                },
+                action: { name: 'zuweisen', inline: 'assign' }
+            },
+            global: { stubs }
+        });
+
+        const popoverEl = wrapper.find('.wa-popover-stub').element;
+        Object.defineProperty(popoverEl, 'tagName', { value: 'WA-POPOVER' });
+        await wrapper.find('.wa-popover-stub').trigger('wa-show');
+        await flushPromises();
+
+        expect(axios.get).toHaveBeenCalledWith('/api/users', expect.objectContaining({
+            params: { groups: 'Vertretungsplanung', forceFetch: 'false' }
+        }));
+    });
 });

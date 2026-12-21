@@ -22,7 +22,12 @@ const nodemailer = require('nodemailer');
 // Mail Transporter Setup
 let transporter = null;
 if (settings.publisher && settings.publisher.mail) {
-    let mailOptions = settings.publisher.mail;
+    const mailOptions = {
+        connectionTimeout: 10000,
+        greetingTimeout: 10000,
+        socketTimeout: 30000,
+        ...settings.publisher.mail
+    };
     transporter = nodemailer.createTransport(mailOptions);
 } else {
     console.warn('[Publisher] Mail configuration missing in settings.json');
@@ -43,7 +48,7 @@ async function sendMail(to, subject, text) {
         });
         console.log(`[Publisher] Mail sent: ${info.messageId}`);
     } catch (error) {
-        console.error('[Publisher] Error sending mail:', error);
+        console.error('[Publisher] Error sending mail:', error?.message || error);
     }
 }
 
@@ -51,6 +56,7 @@ const testNotifications = [];
 function getTestNotifications() { return testNotifications; }
 function clearTestNotifications() { testNotifications.length = 0; }
 function sendTest(targetUser, address, message) {
+    if (process.env.NODE_ENV !== 'test') return;
     testNotifications.push({ targetUser, address, message });
     console.log(`[Publisher] Test notification stored for ${targetUser}`);
 }
@@ -121,7 +127,8 @@ async function checkUnpublishedLogs() {
             await Log.updateMany({ _id: { $in: logIds } }, { $set: { published: now } });
 
             const ticket = ticketLogs[0].ticket;
-            const link = `${BASE_URL}/tickets/${ticket.id}/view`;
+            const encodedTicketId = encodeURIComponent(ticket.id);
+            const link = `${BASE_URL}/tickets/${encodedTicketId}/view`;
 
             // Identify candidate recipients (creator, assignee, and starredBy users).
             // starredBy grants no read access, so those users are only notified
@@ -172,7 +179,7 @@ async function checkUnpublishedLogs() {
                     subject: `Ticket Update: ${ticket.title}`,
                     message,
                     pushBody,
-                    url: `/tickets/${ticket.id}/view`
+                    url: `/tickets/${encodedTicketId}/view`
                 });
             }
         }
@@ -214,7 +221,8 @@ async function nextcloud(targetUserId, message) {
 
         const roomResponse = await axios.post(createRoomUrl, roomData, {
             auth: NEXTCLOUD_AUTH,
-            headers: HEADERS
+            headers: HEADERS,
+            timeout: 10000
         });
 
         // Token extrahieren
@@ -222,7 +230,7 @@ async function nextcloud(targetUserId, message) {
         console.log(`Chatraum Token: ${roomToken}`);
 
         // SCHRITT 2: Nachricht senden
-        const sendUrl = `${NEXTCLOUD_URL}/ocs/v2.php/apps/spreed/api/v1/chat/${roomToken}?format=json`;
+        const sendUrl = `${NEXTCLOUD_URL}/ocs/v2.php/apps/spreed/api/v1/chat/${encodeURIComponent(roomToken)}?format=json`;
 
         const messageData = {
             message: message
@@ -230,7 +238,8 @@ async function nextcloud(targetUserId, message) {
 
         await axios.post(sendUrl, messageData, {
             auth: NEXTCLOUD_AUTH,
-            headers: HEADERS
+            headers: HEADERS,
+            timeout: 10000
         });
 
         console.log(`Nachricht an ${targetUserId} gesendet! ✅`);
@@ -259,7 +268,10 @@ async function sendPush(userId, payloadObj) {
         }
 
         const proxyUrl = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy;
-        let pushOptions = {};
+        const pushOptions = {
+            timeout: 10000,
+            TTL: 86400
+        };
         if (proxyUrl) {
             // web-push handles the internal instantiation. 
             // Passing the agent explicitly fails the instanceof https.Agent validation inside web-push.
@@ -269,15 +281,16 @@ async function sendPush(userId, payloadObj) {
         const payload = JSON.stringify(payloadObj);
 
         for (const pushSub of pushSubs) {
+            const epShort = String(pushSub.subscription?.endpoint || '').substring(0, 50);
             try {
                 const response = await webpush.sendNotification(pushSub.subscription, payload, pushOptions);
-                console.log(`[Publisher] Push notification sent successfully to ${userId} (Endpoint: ${pushSub.subscription.endpoint.substring(0, 50)}...). Status: ${response.statusCode}`);
+                console.log(`[Publisher] Push notification sent successfully to ${userId} (Endpoint: ${epShort}...). Status: ${response.statusCode}`);
             } catch (error) {
                 if (error.statusCode === 410 || error.statusCode === 404) {
-                    console.log(`[Publisher] Push subscription for ${userId} expired (Status ${error.statusCode}). Removing endpoint: ${pushSub.subscription.endpoint.substring(0, 50)}...`);
+                    console.log(`[Publisher] Push subscription for ${userId} expired (Status ${error.statusCode}). Removing endpoint: ${epShort}...`);
                     await PushSubscription.deleteOne({ _id: pushSub._id });
                 } else {
-                    console.error(`[Publisher] Error sending push notification to ${userId} (Endpoint: ${pushSub.subscription.endpoint.substring(0, 50)}...):`, error.message, error.statusCode ? `(Status: ${error.statusCode})` : '', error.body ? error.body : '');
+                    console.error(`[Publisher] Error sending push notification to ${userId} (Endpoint: ${epShort}...):`, error.message, error.statusCode ? `(Status: ${error.statusCode})` : '', error.body ? error.body : '');
                 }
             }
         }
@@ -333,7 +346,8 @@ async function notifyUser(targetUser, { subject, message, pushBody, url }) {
 }
 
 async function notifyMentionedUser(targetUser, { ticket, editor, commentText }) {
-    const link = `${BASE_URL}/tickets/${ticket.id}/view`;
+    const encodedTicketId = encodeURIComponent(ticket.id);
+    const link = `${BASE_URL}/tickets/${encodedTicketId}/view`;
     const textSnippet = commentText && commentText.length > 100 ? commentText.slice(0, 97) + '...' : (commentText || '');
     const message = `${ticket.type} [${ticket.id}](${link}): ${ticket.title} - ${editor} hat dich in einem Kommentar erwähnt${textSnippet ? `: "${textSnippet}"` : ''}`;
     const pushBody = `${ticket.id}: ${editor} hat dich in einem Kommentar erwähnt`;
@@ -342,7 +356,7 @@ async function notifyMentionedUser(targetUser, { ticket, editor, commentText }) 
         subject: `Ticket Update: ${ticket.title}`,
         message,
         pushBody,
-        url: `/tickets/${ticket.id}/view`
+        url: `/tickets/${encodedTicketId}/view`
     });
 }
 

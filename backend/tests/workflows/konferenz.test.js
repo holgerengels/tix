@@ -243,12 +243,50 @@ describe('Workflow: Konferenz', () => {
 
         expect(subRes.status).toBe(201);
 
-        await new Promise(resolve => setTimeout(resolve, 500));
+        // Create a 3rd-level Bewirtungsauftrag under the Raumreservierung (M11 multi-level cascade)
+        const bwtChildRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.schulleiter}`)
+            .send({
+                type: 'Bewirtungsauftrag',
+                title: 'Storno-Test Bewirtung (genehmigt)',
+                eventType: 'intern',
+                date: knf.date,
+                numberOfPersons: 10,
+                room: 'Raum 318',
+                breakfast: true,
+                bfDrinksAndFood: ['Kaffee'],
+                breakfastTime: '09:00',
+                endTime: '10:00',
+                parentTicket: subRes.body.id
+            });
+        expect(bwtChildRes.status).toBe(201);
 
-        // Verify sub-ticket exists and is eingetragen
-        const subsBefore = await Ticket.find({ parentTicket: knf.id });
-        expect(subsBefore.length).toBe(1);
-        expect(subsBefore[0].state).toBe('offen.eingetragen');
+        // Create a direct Bewirtungsauftrag already in 'offen.inArbeit' (Mensateam started working)
+        const bwtInWorkRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.schulleiter}`)
+            .send({
+                type: 'Bewirtungsauftrag',
+                title: 'Storno-Test Bewirtung (in Arbeit)',
+                eventType: 'intern',
+                date: knf.date,
+                numberOfPersons: 10,
+                room: 'Raum 318',
+                breakfast: true,
+                bfDrinksAndFood: ['Brezeln'],
+                breakfastTime: '09:00',
+                endTime: '10:00',
+                parentTicket: knf.id
+            });
+        expect(bwtInWorkRes.status).toBe(201);
+        await Ticket.findByIdAndUpdate(bwtInWorkRes.body._id, { $set: { state: 'offen.inArbeit' } });
+
+        await new Promise(resolve => setTimeout(resolve, 300));
+
+        // Verify Raumreservierung sub-ticket exists and is eingetragen
+        const raumBefore = await Ticket.findById(subRes.body._id);
+        expect(raumBefore.state).toBe('offen.eingetragen');
 
         // --- Stornieren ---
         const stornoRes = await request(app)
@@ -260,11 +298,20 @@ describe('Workflow: Konferenz', () => {
         expect(stornoRes.body.state).toBe('geschlossen.storniert');
 
         // Wait for cascading bots
-        await new Promise(resolve => setTimeout(resolve, 500));
+        await new Promise(resolve => setTimeout(resolve, 300));
 
-        // Sub-ticket should also be cancelled
-        const subsAfter = await Ticket.find({ parentTicket: knf.id });
-        expect(subsAfter[0].state).toBe('geschlossen.storniert');
+        // Raumreservierung AND its Bewirtungsauftrag child must both be geschlossen.storniert
+        const raumAfter = await Ticket.findById(subRes.body._id);
+        expect(raumAfter.state).toBe('geschlossen.storniert');
+        const bwtChildAfter = await Ticket.findById(bwtChildRes.body._id);
+        expect(bwtChildAfter.state).toBe('geschlossen.storniert');
+
+        // Bewirtungsauftrag already in 'offen.inArbeit' stays 'offen.inArbeit' and receives a warning comment
+        const Comment = require('../../src/models/comment');
+        const bwtInWorkAfter = await Ticket.findById(bwtInWorkRes.body._id);
+        expect(bwtInWorkAfter.state).toBe('offen.inArbeit');
+        const warnComments = await Comment.find({ ticket: bwtInWorkRes.body._id });
+        expect(warnComments.some(c => c.text.includes('stornieren'))).toBe(true);
 
         // CalDAV event should have been deleted
         expect(caldav.deleteEvent).toHaveBeenCalled();
@@ -302,6 +349,13 @@ describe('Workflow: Konferenz', () => {
 
         expect(conductRes.status).toBe(200);
         expect(conductRes.body.state).toBe('offen.durchgeführt');
+
+        // stornieren is no longer available once conducted
+        const lateStornoRes = await request(app)
+            .post(`/api/tickets/${knf._id}/action`)
+            .set('Authorization', `Bearer ${tokens.schulleiter}`)
+            .send({ actionName: 'stornieren' });
+        expect(lateStornoRes.status).toBe(400);
 
         // --- Protokollieren (Zwischenspeichern) ---
         const draftRes = await request(app)
@@ -394,7 +448,7 @@ describe('Workflow: Konferenz', () => {
         await User.findOneAndUpdate({ username: 'lehrer2' }, { username: 'lehrer2', displayName: 'Sabine Keller', employeeId: 's.keller' }, { upsert: true });
         await User.findOneAndUpdate({ username: 'schulleiter' }, { username: 'schulleiter', displayName: 'Thomas Braun', employeeId: 't.braun' }, { upsert: true });
 
-        // --- 1. Create Konferenz ticket ---
+        // --- 1. Create Konferenz ticket (including a pre-excused participant - M13) ---
         const ticketPayload = {
             type: 'Konferenz',
             title: 'Responsetest Konferenz',
@@ -404,7 +458,8 @@ describe('Workflow: Konferenz', () => {
             calendarMode: 'invite',
             participants: [
                 { name: 'lehrer1', status: 'eingeladen' },
-                { name: 'lehrer2', status: 'eingeladen' }
+                { name: 'lehrer2', status: 'eingeladen' },
+                { name: 'schulleiter', status: 'entschuldigt' }
             ]
         };
 
@@ -422,10 +477,11 @@ describe('Workflow: Konferenz', () => {
         // --- 2. Simulate responses in mock CalDAV event on creator's personal calendar ---
         const event = mockEvents['personal'].find(e => e.id === knf.id);
         expect(event).toBeTruthy();
-        // Since mock users have employeeId, the emails will use employeeId
+        // schulleiter still has NEEDS-ACTION in CalDAV, which must NOT overwrite manual 'entschuldigt'
         event.attendees = [
             { email: 'm.mustermann@valckenburgschule.de', cn: 'Max Mustermann', partstat: 'ACCEPTED' },
-            { email: 's.keller@valckenburgschule.de', cn: 'Sabine Keller', partstat: 'DECLINED' }
+            { email: 's.keller@valckenburgschule.de', cn: 'Sabine Keller', partstat: 'DECLINED' },
+            { email: 't.braun@valckenburgschule.de', cn: 'Thomas Braun', partstat: 'NEEDS-ACTION' }
         ];
 
         // --- 3. Trigger checkResponses bot ---
@@ -436,14 +492,100 @@ describe('Workflow: Konferenz', () => {
         // Wait for async bot processing
         await new Promise(resolve => setTimeout(resolve, 500));
 
-        // --- 4. Verify participant status was updated ---
+        // --- 4. Verify participant status was updated and manual excuse preserved ---
         const updated = await Ticket.findById(knf._id);
         const participants = updated.get('participants');
         
         const p1 = participants.find(p => p.name === 'lehrer1');
         const p2 = participants.find(p => p.name === 'lehrer2');
+        const p3 = participants.find(p => p.name === 'schulleiter');
 
         expect(p1.status).toBe('anwesend');
         expect(p2.status).toBe('entschuldigt');
+        expect(p3.status).toBe('entschuldigt');
+    });
+
+    it('should propagate timeStart, timeEnd, and date changes to Raumreservierung and Bewirtungsauftrag sub-tickets (M13 syncDate)', async () => {
+        const day1 = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10);
+        const day2 = new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10);
+
+        const knfRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.schulleiter}`)
+            .send({
+                type: 'Konferenz',
+                title: 'Sync-Test',
+                date: day1,
+                timeStart: '09:00',
+                timeEnd: '10:30',
+                calendarMode: 'none',
+                participants: [
+                    { name: 'lehrer1', status: 'eingeladen' },
+                    { name: 'lehrer2', status: 'eingeladen' }
+                ]
+            });
+        expect(knfRes.status).toBe(201);
+        const knf = knfRes.body;
+
+        const raumRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.schulleiter}`)
+            .send({
+                type: 'Raumreservierung',
+                title: 'Sync-Test Raum',
+                date: day1,
+                termin: { room: 'Raum 318 (Konferenz)', start: '09:00', end: '10:30' },
+                parentTicket: knf.id
+            });
+        expect(raumRes.status).toBe(201);
+
+        const bwtRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.schulleiter}`)
+            .send({
+                type: 'Bewirtungsauftrag',
+                title: 'Sync-Test Bewirtung',
+                eventType: 'intern',
+                date: day1,
+                numberOfPersons: 2,
+                room: 'Raum 318',
+                breakfast: true,
+                bfDrinksAndFood: ['Kaffee'],
+                breakfastTime: '09:00',
+                endTime: '10:30',
+                parentTicket: knf.id
+            });
+        expect(bwtRes.status).toBe(201);
+
+        // Reschedule Konferenz via 'ändern'
+        const changeRes = await request(app)
+            .post(`/api/tickets/${knf._id}/action`)
+            .set('Authorization', `Bearer ${tokens.schulleiter}`)
+            .send({
+                actionName: 'ändern',
+                formButtonName: 'Änderungen speichern',
+                formData: {
+                    date: day2,
+                    timeStart: '11:00',
+                    timeEnd: '12:30',
+                    participants: [
+                        { name: 'lehrer1', status: 'eingeladen' },
+                        { name: 'lehrer2', status: 'eingeladen' },
+                        { name: 'schulleiter', status: 'eingeladen' }
+                    ]
+                }
+            });
+        expect(changeRes.status).toBe(200);
+
+        const raumUpdated = await Ticket.findById(raumRes.body._id);
+        expect(raumUpdated.get('date')).toBe(day2);
+        expect(raumUpdated.get('termin')).toEqual({ room: 'Raum 318 (Konferenz)', start: '11:00', end: '12:30' });
+        expect(raumUpdated.state).toBe('offen.eingetragen');
+
+        const bwtUpdated = await Ticket.findById(bwtRes.body._id);
+        expect(bwtUpdated.get('date')).toBe(day2);
+        expect(bwtUpdated.get('breakfastTime')).toBe('11:00');
+        expect(bwtUpdated.get('endTime')).toBe('12:30');
+        expect(bwtUpdated.get('numberOfPersons')).toBe(3);
     });
 });

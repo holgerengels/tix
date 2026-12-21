@@ -21,7 +21,7 @@ if (proxyUrl && HttpsProxyAgent) {
 // We need a persistent jar per ticket fetch to avoid session mixups
 const createClient = () => {
   const jar = new CookieJar();
-  const client = axios.create({ ...proxyConfig, validateStatus: () => true });
+  const client = axios.create({ ...proxyConfig, timeout: 10000, validateStatus: () => true });
 
   client.interceptors.request.use(async config => {
     try {
@@ -86,7 +86,7 @@ async function raum(ticket) {
       ticket.set('raumbelegung', blocks);
 
     } catch (e) {
-      console.error("Fehler beim Laden der Raumbelegung:", e);
+      console.error("Fehler beim Laden der Raumbelegung:", e?.message || e);
       ticket.set('raumbelegung', []);
     }
   }

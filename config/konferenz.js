@@ -107,23 +107,15 @@ async function stornieren(ticket) {
         }
     }
 
-    // Find all open sub-tickets of this conference
-    const subTickets = await Ticket.find({
-        parentTicket: ticket.id,
-        state: { $regex: /^offen\./ }
-    });
-
-    const { runBotsForTicket } = require('./bots');
-
-    for (const sub of subTickets) {
-        sub.state = 'offen.storniert';
-        await sub.save();
-        await runBotsForTicket(sub);
-        console.log(`[Konferenz] Subticket ${sub.id} (${sub.type}) storniert.`);
-    }
-
+    // M20: Transition parent first before cascading to sub-tickets
     ticket.state = 'geschlossen.storniert';
-    console.log(`[Konferenz] Ticket ${ticket.id} und ${subTickets.length} Subticket(s) storniert.`);
+
+    // M11: Trigger each open sub-ticket's own 'stornieren' workflow action generically
+    const { cascadeAction: fallbackCascade } = require('./bots');
+    const runCascade = typeof cascadeAction === 'function' ? cascadeAction : fallbackCascade;
+    await runCascade(ticket, 'stornieren');
+
+    console.log(`[Konferenz] Ticket ${ticket.id} storniert.`);
 }
 
 /**
@@ -163,13 +155,17 @@ async function syncDate(ticket) {
         }
     }
 
-    // Sync date to all open sub-tickets
-    const subTickets = await Ticket.find({
+    // Sync date, time, and participant count to all open sub-tickets (M13 & M20)
+    const subQuery = {
         parentTicket: ticket.id,
         state: { $regex: /^offen\./ }
-    });
+    };
+    if (ticket._id) subQuery._id = { $ne: ticket._id };
+    const subTickets = await Ticket.find(subQuery);
 
     const { runBotsForTicket } = require('./bots');
+    const workflowEngine = require('./workflow');
+    const { computeSummary } = require('./validation');
 
     for (const sub of subTickets) {
         let changed = false;
@@ -181,20 +177,45 @@ async function syncDate(ticket) {
             changed = true;
         }
 
-        // Raumreservierung specific sync
+        // Raumreservierung specific sync (date + timeStart/timeEnd -> termin.start/end)
         if (sub.type === 'Raumreservierung') {
-            const termin = ticket.get('termin');
-            if (termin && JSON.stringify(sub.get('termin')) !== JSON.stringify(termin)) {
-                sub.set('termin', termin);
-                sub.markModified('termin');
-                changed = true;
+            const curTermin = sub.get('termin');
+            if (curTermin && curTermin.room && timeStart && timeEnd) {
+                if (curTermin.start !== timeStart || curTermin.end !== timeEnd) {
+                    sub.set('termin', { ...curTermin, start: timeStart, end: timeEnd });
+                    sub.markModified('termin');
+                    changed = true;
+                }
             }
             if (changed && sub.state === 'offen.eingetragen') {
                 sub.state = 'offen.verschoben';
             }
         }
 
+        // Bewirtungsauftrag specific sync (times & participant count)
+        if (sub.type === 'Bewirtungsauftrag') {
+            if (timeStart && (sub.get('breakfast') === true || sub.get('breakfastTime')) && sub.get('breakfastTime') !== timeStart) {
+                sub.set('breakfastTime', timeStart);
+                sub.markModified('breakfastTime');
+                changed = true;
+            }
+            if (timeEnd && (sub.get('breakfast') === true || sub.get('afternoon') === true || sub.get('endTime')) && sub.get('endTime') !== timeEnd) {
+                sub.set('endTime', timeEnd);
+                sub.markModified('endTime');
+                changed = true;
+            }
+            const participants = ticket.get('participants');
+            if (Array.isArray(participants) && participants.length > 0 && sub.get('numberOfPersons') !== participants.length) {
+                sub.set('numberOfPersons', participants.length);
+                sub.markModified('numberOfPersons');
+                changed = true;
+            }
+        }
+
         if (changed) {
+            const subWf = workflowEngine.getWorkflowForType(sub.type);
+            const newSummary = computeSummary(sub, subWf);
+            if (newSummary !== undefined) sub.summary = newSummary;
             await sub.save();
             await runBotsForTicket(sub);
             console.log(`[Konferenz] Subticket ${sub.id} (${sub.type}) synchronisiert.`);
@@ -235,14 +256,14 @@ async function checkResponses(ticket) {
             }
 
             if (participant) {
-                let targetStatus = 'eingeladen';
+                let targetStatus = null;
                 if (partstat === 'ACCEPTED') {
                     targetStatus = 'anwesend';
                 } else if (partstat === 'DECLINED') {
                     targetStatus = 'entschuldigt';
                 }
 
-                if (participant.status !== targetStatus) {
+                if (targetStatus && participant.status !== targetStatus) {
                     participant.status = targetStatus;
                     updated = true;
                     console.log(`[Konferenz] Participant ${participant.name} status updated to ${targetStatus} via CalDAV.`);

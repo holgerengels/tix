@@ -78,6 +78,7 @@ import { useUsersStore } from '../stores/users';
 import { useWorkflowStore } from '../stores/workflow';
 import { useTicketsStore } from '../stores/tickets';
 import { toast } from '../composables/useToast';
+import { evaluateFields } from '../utils/evaluation';
 
 const props = defineProps({
     ticket: { type: Object, required: true },
@@ -129,9 +130,12 @@ const fetchAssignees = async () => {
         const config = workflow.config;
         let groups = [];
         if (config && config[props.ticket.type] && config[props.ticket.type].fields) {
-            const assigneeField = config[props.ticket.type].fields.find(f => f.name === 'assignee');
-            if (assigneeField && assigneeField.groups) {
-                groups = assigneeField.groups;
+            const rawAssigneeField = config[props.ticket.type].fields.find(f => f.name === 'assignee');
+            if (rawAssigneeField) {
+                const [assigneeField] = evaluateFields([rawAssigneeField], props.ticket);
+                if (Array.isArray(assigneeField?.groups)) {
+                    groups = assigneeField.groups;
+                }
             }
         }
         let users = await usersStore.fetchUsersByGroup(groups, false);

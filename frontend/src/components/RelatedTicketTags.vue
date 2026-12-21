@@ -6,7 +6,7 @@
         variant="neutral"
         size="small"
         :title="rel.title ? `${rel.id}: ${rel.title}` : rel.id"
-        @click="router.push(`/tickets/${rel.id}/view`)"
+        @click="router.push(`/tickets/${encodeURIComponent(rel.id)}/view`)"
     >
         {{ labelFor(rel) }}
     </wa-tag>

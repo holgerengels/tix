@@ -3,6 +3,7 @@ import { mount, flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import ViewView from './ViewView.vue';
 import ActionView from './ActionView.vue';
+import NewTicketView from './NewTicketView.vue';
 import axios from 'axios';
 
 // Mock UI State
@@ -24,8 +25,8 @@ vi.mock('../stores/users', () => ({
 }));
 
 // Mock Router and Route
-const mockRoute = { params: { id: 'TKT-1', action: 'bearbeiten' } };
-const mockRouter = { push: vi.fn(), back: vi.fn() };
+const mockRoute = { params: { id: 'TKT-1', action: 'bearbeiten' }, query: {} };
+const mockRouter = { push: vi.fn(), back: vi.fn(), replace: vi.fn() };
 vi.mock('vue-router', () => ({
     useRoute: () => mockRoute,
     useRouter: () => mockRouter,
@@ -42,12 +43,14 @@ const mockConfig = {
 
 // Mock Workflow State — mutable so individual tests can override
 let _mockWorkflowConfig = mockConfig;
+const _mockFetchDoc = vi.fn(async () => '');
 
 vi.mock('../stores/workflow', () => {
     return {
         useWorkflowStore: () => ({
             get config() { return _mockWorkflowConfig; },
-            fetchConfig: async () => _mockWorkflowConfig
+            fetchConfig: async () => _mockWorkflowConfig,
+            fetchDoc: _mockFetchDoc
         })
     };
 });
@@ -319,6 +322,58 @@ describe('View Logic & Constraints', () => {
             } finally {
                 mockRoute.params.action = 'bearbeiten';
             }
+        });
+    });
+
+    describe('NewTicketView.vue & workflow.fetchDoc (H10)', () => {
+        it('ignores unknown query type without fetching docs and sanitizes Markdown HTML via DOMPurify', async () => {
+            _mockWorkflowConfig = {
+                'TestTicket': {
+                    fields: [{ name: 'title', label: 'Titel' }],
+                    access: [{ name: 'create', groups: ['TestGroup'] }],
+                    workflow: []
+                }
+            };
+
+            // 1. Traversal/unknown ?type=... must not trigger fetchDoc at all
+            mockRoute.query = { type: '../../attachments/abc123?' };
+            _mockFetchDoc.mockClear();
+
+            const badWrapper = mount(NewTicketView, {
+                global: {
+                    stubs: { 'DynamicForm': FormStub, 'wa-card': CardStub, 'wa-button': true, 'wa-icon': true, 'wa-tag': true, 'wa-spinner': true, 'wa-select': true, 'wa-option': true, 'wa-divider': true }
+                }
+            });
+            await flushPromises();
+            expect(_mockFetchDoc).not.toHaveBeenCalled();
+            expect(badWrapper.find('.workflow-info-sidebar').exists()).toBe(false);
+
+            // 2. Known ?type=TestTicket renders Markdown and strips XSS vectors via DOMPurify
+            mockRoute.query = { type: 'TestTicket' };
+            _mockFetchDoc.mockResolvedValueOnce('# Info\n\n<img src=x onerror="window.__pwn=1"><script>alert(1)</script>');
+
+            const okWrapper = mount(NewTicketView, {
+                global: {
+                    stubs: { 'DynamicForm': FormStub, 'wa-card': CardStub, 'wa-button': true, 'wa-icon': true, 'wa-tag': true, 'wa-spinner': true, 'wa-select': true, 'wa-option': true, 'wa-divider': true }
+                }
+            });
+            await flushPromises();
+            await okWrapper.vm.$nextTick();
+
+            expect(_mockFetchDoc).toHaveBeenCalledWith('TestTicket');
+            const sidebarHtml = okWrapper.find('.markdown-body').html();
+            expect(sidebarHtml).toContain('<h1>Info</h1>');
+            expect(sidebarHtml).not.toContain('onerror');
+            expect(sidebarHtml).not.toContain('<script');
+
+            // 3. Real workflow store encodes type parameter with encodeURIComponent
+            const actualWorkflowMod = await vi.importActual('../stores/workflow');
+            axios.get.mockResolvedValueOnce({ data: '# Safe' });
+            const realStore = actualWorkflowMod.useWorkflowStore();
+            await realStore.fetchDoc('../../attachments/123');
+            expect(axios.get).toHaveBeenCalledWith('/api/config/..%2F..%2Fattachments%2F123/doc');
+
+            mockRoute.query = {};
         });
     });
 });

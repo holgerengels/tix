@@ -59,9 +59,10 @@
                     <tr v-for="log in logs" :key="log._id">
                     <td data-label="Zeitpkt">{{ formatDate(log.timestamp) }}</td>
                     <td data-label="ID">
-                        <router-link :to="'/tickets/' + log.ticket.id + '/view'" @click.stop class="ticket-link">
+                        <router-link v-if="log.ticket?.id" :to="'/tickets/' + encodeURIComponent(log.ticket.id) + '/view'" @click.stop class="ticket-link">
                             {{ log.ticket.id }}
                         </router-link>
+                        <span v-else>-</span>
                     </td>
                     <td data-label="Typ">{{ log.ticket ? log.ticket.type : '-' }}</td>
                     <td data-label="Titel">{{ log.ticket ? log.ticket.title : 'Gelöschtes Ticket' }}</td>

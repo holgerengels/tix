@@ -25,7 +25,7 @@ function scheduleSubscriptions() {
             } catch (err) {
                 console.error('[Scheduler] Error running subscription check:', err);
             }
-        });
+        }, { timezone: 'Europe/Berlin' });
     } else {
         console.error(`[Scheduler] Invalid cron schedule for subscriptions: ${SUBSCRIPTION_SCHEDULE}`);
     }
@@ -42,7 +42,7 @@ function scheduleUserPruning() {
             } catch (err) {
                 console.error('[Scheduler] Error running user pruning:', err);
             }
-        });
+        }, { timezone: 'Europe/Berlin' });
     } else {
         console.error(`[Scheduler] Invalid cron schedule for user pruning: ${USER_PRUNING_SCHEDULE}`);
     }

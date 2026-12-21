@@ -121,4 +121,37 @@ describe('Axios interceptors & Auth handling', () => {
         expect(requestQueueStore.queue.length).toBe(0);
         expect(spyFactory).not.toHaveBeenCalled();
     });
+
+    it('clears stale refreshToken when logging in without a new refreshToken (non-PWA login, N5-Rest)', () => {
+        authStore.login('pwa-token-alice', { username: 'alice' }, 'alice-refresh-token');
+        expect(authStore.refreshToken).toBe('alice-refresh-token');
+        expect(localStorage.getItem('refreshToken')).toBe('alice-refresh-token');
+
+        // Subsequent non-PWA login by bob returns no refreshToken
+        authStore.login('web-token-bob', { username: 'bob' });
+        expect(authStore.refreshToken).toBeNull();
+        expect(localStorage.getItem('refreshToken')).toBeNull();
+    });
+
+    it('clears invalid refreshToken when /api/refresh rejects with 401 and preserves it on valid refresh (N5-Rest)', async () => {
+        authStore.login('expired-token', { username: 'alice' }, 'stale-refresh-token');
+        const postSpy = vi.spyOn(axios, 'post').mockRejectedValueOnce({
+            response: { status: 401, data: { message: 'Invalid or expired refresh token' } }
+        });
+
+        const error = {
+            config: { url: '/api/tickets', headers: {} },
+            response: { status: 401, data: { message: 'Failed to authenticate token' } }
+        };
+        const promise = responseErrorHandler(error);
+        promise.catch(() => {});
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(postSpy).toHaveBeenCalledWith('/api/refresh', { refreshToken: 'stale-refresh-token' });
+        expect(authStore.refreshToken).toBeNull();
+        expect(localStorage.getItem('refreshToken')).toBeNull();
+        expect(authStore.showLogin).toBe(true);
+        postSpy.mockRestore();
+    });
 });

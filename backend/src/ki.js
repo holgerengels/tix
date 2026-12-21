@@ -6,6 +6,8 @@ let kiModel = null;
 let serverUrl = null;
 let baseApiUrl = null;
 
+const KI_TIMEOUT_MS = 10000;
+
 async function getClient() {
     if (kiToken && kiModel) return { token: kiToken, model: kiModel, baseUrl: baseApiUrl };
 
@@ -19,7 +21,7 @@ async function getClient() {
             const loginRes = await axios.post(`${serverUrl}auths/signin`, {
                 email: settings.ki.login,
                 password: settings.ki.password
-            });
+            }, { timeout: KI_TIMEOUT_MS });
             kiToken = loginRes.data.token;
         } catch (authErr) {
             throw new Error(`Auth failed: ${authErr.message}`);
@@ -28,7 +30,8 @@ async function getClient() {
 
     if (!kiModel) {
         const modelsRes = await axios.get(`${baseApiUrl}models`, {
-            headers: { Authorization: `Bearer ${kiToken}` }
+            headers: { Authorization: `Bearer ${kiToken}` },
+            timeout: KI_TIMEOUT_MS
         });
         
         if (!modelsRes.data || !modelsRes.data.data || modelsRes.data.data.length === 0) {
@@ -53,7 +56,8 @@ async function askKI(prompt, temperature = 0.1) {
             messages: [{ role: "user", content: prompt }],
             temperature: temperature
         }, {
-            headers: { Authorization: `Bearer ${client.token}` }
+            headers: { Authorization: `Bearer ${client.token}` },
+            timeout: KI_TIMEOUT_MS
         });
         
         if (chatRes.data && chatRes.data.choices && chatRes.data.choices[0]) {
@@ -81,7 +85,8 @@ async function askKIWithMessages(messages, temperature = 0.1) {
             messages: messages,
             temperature: temperature
         }, {
-            headers: { Authorization: `Bearer ${client.token}` }
+            headers: { Authorization: `Bearer ${client.token}` },
+            timeout: KI_TIMEOUT_MS
         });
         
         if (chatRes.data && chatRes.data.choices && chatRes.data.choices[0]) {

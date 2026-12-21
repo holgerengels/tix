@@ -98,7 +98,7 @@ axios.interceptors.response.use(
                 try {
                     const res = await axios.post('/api/refresh', { refreshToken: auth.refreshToken });
                     const { token, user } = res.data;
-                    auth.login(token, user);
+                    auth.login(token, user, auth.refreshToken);
                     isRefreshing = false;
                     onRefreshed(token);
 
@@ -107,6 +107,11 @@ axios.interceptors.response.use(
                     return axios(originalRequest);
                 } catch (refreshError) {
                     isRefreshing = false;
+                    const refreshStatus = refreshError.response?.status;
+                    if (refreshStatus === 400 || refreshStatus === 401 || refreshStatus === 403) {
+                        auth.refreshToken = null;
+                        localStorage.removeItem('refreshToken');
+                    }
                     onRefreshFailed();
                     // Refresh token is also invalid — fall through to login overlay
                 }
