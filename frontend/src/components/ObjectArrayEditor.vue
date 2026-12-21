@@ -113,12 +113,17 @@ const subFields = computed(() => {
 });
 
 const visibleSubFields = computed(() => {
+    const parentReadonly = Boolean(props.field.readonly || props.field.disabled);
     return subFields.value
         .filter(f => f.visible !== false)
-        .map(f => ({
-            ...f,
-            fieldNoLabel: { ...f, label: '' }
-        }));
+        .map(f => {
+            const effectiveReadonly = parentReadonly || Boolean(f.readonly);
+            return {
+                ...f,
+                readonly: effectiveReadonly,
+                fieldNoLabel: { ...f, label: '', readonly: effectiveReadonly }
+            };
+        });
 });
 
 // Build default values for a new row from sub-field defaults

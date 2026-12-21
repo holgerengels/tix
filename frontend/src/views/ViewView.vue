@@ -398,15 +398,8 @@ const executeActionDirect = async (ticketObj, action) => {
     executingActionId.value = actionId;
     
     try {
-         const { _id, __v, type, state, creator, created, updated, log, badges, ...rest } = ticketObj;
         const payload = {
-            actionName: action.name,
-            formData: { 
-                title: ticketObj.title,
-                description: ticketObj.description,
-                assignee: ticketObj.assignee,
-                ...rest 
-            }
+            actionName: action.name
         };
 
         await ticketsStore.executeAction(ticketObj._id, payload);

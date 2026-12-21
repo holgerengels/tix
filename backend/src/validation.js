@@ -1,6 +1,158 @@
 const { format, formatDistance, addDays, subDays } = require('date-fns');
 const { de } = require('date-fns/locale');
 const mongoose = require('mongoose');
+const sanitizeHtml = require('sanitize-html');
+
+const RICH_TEXT_SANITIZE_OPTS = {
+    allowedTags: [
+        'p', 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'sub', 'sup',
+        'ol', 'ul', 'li', 'blockquote', 'pre', 'code',
+        'h1', 'h2', 'h3', 'h4', 'a', 'span', 'div'
+    ],
+    allowedAttributes: {
+        a: ['href', 'target', 'rel']
+    },
+    allowedSchemes: ['http', 'https', 'mailto'],
+    disallowedTagsMode: 'discard'
+};
+
+function sanitizeSingleLine(val) {
+    if (typeof val !== 'string') return val;
+    return val.replace(/\0/g, '').replace(/[\r\n]+/g, ' ').trim();
+}
+
+function sanitizeRichText(val) {
+    if (typeof val !== 'string') return '';
+    return sanitizeHtml(val, RICH_TEXT_SANITIZE_OPTS).trim();
+}
+
+function sanitizeFieldValue(field, value) {
+    if (value === null || value === undefined) return value;
+    const type = field?.type || 'Text';
+
+    if (type === 'RichText') {
+        return typeof value === 'string' ? sanitizeRichText(value) : '';
+    }
+    if (type === 'Boolean') {
+        return typeof value === 'boolean' ? value : Boolean(value);
+    }
+    if (type === 'Integer') {
+        if (value === '') return '';
+        const n = Number(value);
+        return Number.isFinite(n) ? Math.trunc(n) : value;
+    }
+    if (type === 'Termin') {
+        if (typeof value !== 'object' || Array.isArray(value)) return value;
+        const clean = { ...value };
+        for (const k of ['date', 'start', 'end', 'room']) {
+            if (typeof clean[k] === 'string') clean[k] = sanitizeSingleLine(clean[k]);
+        }
+        return clean;
+    }
+    if (type === 'ObjectArray') {
+        if (!Array.isArray(value)) return [];
+        const subFieldMap = new Map((field.items?.fields || []).map(sf => [sf.name, sf]));
+        return value
+            .filter(row => row && typeof row === 'object' && !Array.isArray(row))
+            .map(row => {
+                const cleanRow = {};
+                for (const [k, v] of Object.entries(row)) {
+                    cleanRow[k] = sanitizeFieldValue(subFieldMap.get(k) || { type: 'Text' }, v);
+                }
+                return cleanRow;
+            });
+    }
+    if (type === 'Attachments') {
+        if (!Array.isArray(value)) return [];
+        return value
+            .filter(item => item && typeof item === 'object' && !Array.isArray(item))
+            .map(item => ({
+                ...item,
+                ...(typeof item.fileId === 'string' ? { fileId: sanitizeSingleLine(item.fileId) } : {}),
+                ...(typeof item.filename === 'string' ? { filename: sanitizeSingleLine(item.filename) } : {}),
+                ...(typeof item.contentType === 'string' ? { contentType: sanitizeSingleLine(item.contentType) } : {})
+            }));
+    }
+    if (type === 'Array' || type === 'Badges' || type === 'Lessons' || field?.multiple === true) {
+        if (!Array.isArray(value)) return [];
+        const itemField = field?.items || { type: type === 'Lessons' ? 'Integer' : 'Text' };
+        return value.map(item => sanitizeFieldValue(itemField, item));
+    }
+
+    return typeof value === 'string' ? sanitizeSingleLine(value) : value;
+}
+
+function mergeWorkflowFields(wf = null, formFields = null) {
+    const fieldMap = new Map();
+    for (const f of (wf?.fields || [])) fieldMap.set(f.name, f);
+    for (const f of (formFields || [])) {
+        fieldMap.set(f.name, fieldMap.has(f.name) ? { ...fieldMap.get(f.name), ...f } : f);
+    }
+    return fieldMap;
+}
+
+function sanitizeTicketInput(rawData, wf = null, formFields = null) {
+    if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) return {};
+    const fieldMap = mergeWorkflowFields(wf, formFields);
+
+    const sanitized = {};
+    for (const [key, val] of Object.entries(rawData)) {
+        const lookupKey = key === 'titel' ? 'title' : (key === 'beschreibung' ? 'description' : key);
+        if (lookupKey.includes('.')) {
+            const [rootKey] = lookupKey.split('.');
+            if (fieldMap.get(rootKey)?.type === 'Termin') {
+                sanitized[key] = typeof val === 'string' ? sanitizeSingleLine(val) : val;
+                continue;
+            }
+        }
+        const fieldDef = fieldMap.get(lookupKey) || { type: 'Text' };
+        sanitized[key] = sanitizeFieldValue(fieldDef, val);
+    }
+    return sanitized;
+}
+
+/**
+ * Filters sanitized client input against the evaluated workflow/form field definitions.
+ * Only fields defined in the workflow/form that are currently visible and not readonly
+ * (or marked as `computed`) are accepted from client requests.
+ */
+function filterWritableFields(
+    sanitizedData,
+    wf = null,
+    { formFields = null, ticketContext = {}, user = null, forceAllVisible = false } = {}
+) {
+    if (!sanitizedData || typeof sanitizedData !== 'object' || Array.isArray(sanitizedData)) return {};
+    const fieldMap = mergeWorkflowFields(wf, formFields);
+    const evaluated = evaluateFields(Array.from(fieldMap.values()), ticketContext, user);
+
+    const writableMap = new Map();
+    for (const field of evaluated) {
+        if (!field || !field.name || field.name === 'state') continue;
+        const isVisible = forceAllVisible ? true : field.visible !== false;
+        const isReadonly = field.readonly === true;
+        if ((isVisible && !isReadonly) || Boolean(field.computed)) {
+            writableMap.set(field.name, field);
+        }
+    }
+
+    const filtered = {};
+    for (const [rawKey, val] of Object.entries(sanitizedData)) {
+        const canonicalKey = rawKey === 'titel' ? 'title' : (rawKey === 'beschreibung' ? 'description' : rawKey);
+        if (writableMap.has(canonicalKey)) {
+            filtered[canonicalKey] = val;
+        } else if (canonicalKey.includes('.')) {
+            const parts = canonicalKey.split('.');
+            if (parts.length === 2) {
+                const [rootKey, subKey] = parts;
+                const rootField = writableMap.get(rootKey);
+                if (rootField?.type === 'Termin' && ['date', 'start', 'end', 'room'].includes(subKey)) {
+                    filtered[canonicalKey] = typeof val === 'string' ? sanitizeSingleLine(val) : val;
+                }
+            }
+        }
+    }
+    return filtered;
+}
 
 const USER_CACHE_TTL = 5 * 60 * 1000; // 5 minutes
 const PRELOAD_RETRY_COOLDOWN = 5 * 1000; // 5 seconds
@@ -399,6 +551,12 @@ module.exports = {
     evaluateFields,
     validateTicket,
     computeSummary,
+    sanitizeSingleLine,
+    sanitizeRichText,
+    sanitizeFieldValue,
+    sanitizeTicketInput,
+    mergeWorkflowFields,
+    filterWritableFields,
     preloadUserCache,
     getBackendDisplayName,
     getEvaluatorCacheSize: () => evaluatorCache.size,

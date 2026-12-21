@@ -274,6 +274,51 @@ describe('View Logic & Constraints', () => {
 
             const commentField = fieldsPassed.find(f => f.name === 'comment');
             expect(commentField).toBeTruthy();
+
+            // H7: read-only context fields (state, creator, id) remain available for DynamicForm expressions
+            expect(wrapper.vm.actionFormData.state).toBe('neu');
+            expect(wrapper.vm.actionFormData.creator).toBe('otheruser');
+            expect(wrapper.vm.actionFormData.id).toBe('TKT-1');
+        });
+
+        it('should NOT auto-execute formless actions on mount and instead require explicit confirmation (M16)', async () => {
+            const formlessConfig = {
+                'TestTicket': {
+                    fields: [{ name: 'title', label: 'Titel' }],
+                    workflow: [
+                        {
+                            states: ['neu'],
+                            actions: [{ name: 'genehmigen', groups: ['TestGroup'], script: "ticket.state = 'genehmigt'" }]
+                        }
+                    ],
+                    access: [{ name: 'comment', groups: ['TestGroup'] }]
+                }
+            };
+            _mockWorkflowConfig = formlessConfig;
+            mockRoute.params.action = 'genehmigen';
+
+            try {
+                axios.get.mockImplementation(async (url) => {
+                    if (url === '/api/config') return { data: formlessConfig };
+                    if (url === '/api/tickets') return { data: [{ ...mockTicket, __v: 3 }] };
+                    return { data: [] };
+                });
+
+                const wrapper = mount(ActionView, {
+                    global: {
+                        stubs: { 'DynamicForm': FormStub, 'TicketComments': CommentsStub, 'wa-card': CardStub, 'wa-button': true, 'wa-icon': true, 'wa-tag': true, 'wa-spinner': true }
+                    }
+                });
+                await flushPromises();
+                await wrapper.vm.$nextTick();
+
+                // Must not trigger POST automatically upon opening link
+                expect(axios.post).not.toHaveBeenCalled();
+                expect(wrapper.text()).toContain('Sicher, dass die Aktion');
+                expect(wrapper.text()).toContain('genehmigen');
+            } finally {
+                mockRoute.params.action = 'bearbeiten';
+            }
         });
     });
 });

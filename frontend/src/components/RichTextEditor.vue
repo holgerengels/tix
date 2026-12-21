@@ -23,6 +23,21 @@
 import { ref, watch, onMounted, onBeforeUnmount, defineProps, defineEmits } from 'vue';
 import { QuillEditor } from '@vueup/vue-quill';
 import '@vueup/vue-quill/dist/vue-quill.snow.css';
+import DOMPurify from 'dompurify';
+
+const RICH_TEXT_ALLOWED_TAGS = [
+  'p', 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'sub', 'sup',
+  'ol', 'ul', 'li', 'blockquote', 'pre', 'code',
+  'h1', 'h2', 'h3', 'h4', 'a', 'span', 'div'
+];
+
+const sanitizeHtml = (html) => {
+  if (!html) return '';
+  return DOMPurify.sanitize(String(html), {
+    ALLOWED_TAGS: RICH_TEXT_ALLOWED_TAGS,
+    ALLOWED_ATTR: ['href', 'target', 'rel']
+  });
+};
 
 const props = defineProps({
   modelValue: { type: String, default: '' },
@@ -36,8 +51,9 @@ const emit = defineEmits(['update:modelValue', 'change']);
 
 const wrapperRef = ref(null);
 const quillEditor = ref(null);
-const editorContent = ref(props.modelValue || '');
-const latestHtml = ref(props.modelValue || '');
+const initialSafeHtml = sanitizeHtml(props.modelValue || '');
+const editorContent = ref(initialSafeHtml);
+const latestHtml = ref(initialSafeHtml);
 
 const normalizeHtml = (html) => {
   if (!html || html === '<p><br></p>' || html === '<p></p>') {
@@ -88,7 +104,7 @@ onBeforeUnmount(() => {
 });
 
 watch(() => props.modelValue, (newVal) => {
-  const incoming = newVal || '';
+  const incoming = sanitizeHtml(newVal || '');
   if (normalizeHtml(incoming) !== normalizeHtml(latestHtml.value)) {
     latestHtml.value = incoming;
     editorContent.value = incoming;

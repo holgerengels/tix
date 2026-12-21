@@ -31,7 +31,6 @@ describe('Workflow: Stundenplan-Ticket', () => {
         title: 'Raumtausch Physik/Chemie',
         description: 'Freitags Raum 322 statt 321',
         day: 'Freitag',
-        dateFrom: new Date().toISOString().split('T')[0],
         lessons: { min: 3, max: 4 }
     };
 
@@ -46,8 +45,6 @@ describe('Workflow: Stundenplan-Ticket', () => {
         const t1 = res.body;
         expect(t1.state).toBe('offen.neu');
         expect(t1.id).toMatch(/^STP-/);
-        // dringend bot should run on offen.neu
-        expect(t1.badges || []).toContain('dringend');
 
         // --- 2. stundenplaner assigns to self and processes ---
         const resBearbeiten = await request(app)

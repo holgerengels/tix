@@ -91,6 +91,7 @@ describe('Security and Authorization', () => {
             .set('Authorization', `Bearer ${tokens.stundenplaner}`)
             .send({
                 actionName: 'bearbeiten',
+                formButtonName: 'in Arbeit',
                 formData: { assignee: 'stundenplaner' }
             });
             
@@ -248,6 +249,7 @@ describe('Security and Authorization', () => {
             .set('Authorization', `Bearer ${tokens.stundenplaner}`)
             .send({
                 actionName: 'bearbeiten',
+                formButtonName: 'in Arbeit',
                 formData: {
                     state: 'geschlossen.erledigt',
                     creator: 'admin',
@@ -257,7 +259,7 @@ describe('Security and Authorization', () => {
                 }
             });
         expect(actionRes.status).toBe(200);
-        expect(actionRes.body.state).toBe('offen.neu');
+        expect(actionRes.body.state).toBe('offen.inArbeit');
         expect(actionRes.body.creator).toBe('stundenplaner');
         expect(actionRes.body.type).toBe('Stundenplan-Ticket');
         expect(actionRes.body.starredBy || []).not.toContain('admin');
@@ -470,6 +472,257 @@ describe('Security and Authorization', () => {
             if (origEnv === undefined) delete process.env.ENABLE_RATE_LIMIT;
             else process.env.ENABLE_RATE_LIMIT = origEnv;
         }
+    });
+
+    it('should sanitize RichText XSS, strip newlines from single-line fields, and send CSP headers (K4)', async () => {
+        const res = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({
+                type: 'IT-Ticket',
+                title: 'Drucker\nkaputt\r\nRaum 101',
+                category: 'Hardware',
+                location: 'Raum\n101',
+                description: '<p><b>Dringend</b></p><img src=x onerror=alert(1)><script>evil()</script><a href="javascript:alert(2)">link</a>'
+            });
+
+        expect(res.status).toBe(201);
+        expect(res.headers['content-security-policy']).toContain("script-src 'self'");
+        expect(res.headers['x-content-type-options']).toBe('nosniff');
+
+        expect(res.body.title).toBe('Drucker kaputt Raum 101');
+        expect(res.body.location).toBe('Raum 101');
+        expect(res.body.description).toContain('<b>Dringend</b>');
+        expect(res.body.description).not.toContain('onerror');
+        expect(res.body.description).not.toContain('<script');
+        expect(res.body.description).not.toContain('javascript:');
+    });
+
+    it('should enforce field whitelist, visible/readonly constraints, and formButtonName while allowing action scripts (H3 & K5)', async () => {
+        // 1. Non-Netzwerkteam user creating IT-Ticket cannot inject hidden badges, readonly assignee, or arbitrary keys
+        const createRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({
+                type: 'IT-Ticket',
+                title: 'Maus fehlt',
+                category: 'Hardware',
+                location: 'R101',
+                description: '<p>Keine Maus</p>',
+                badges: ['eskaliert'],
+                assignee: 'lehrer1',
+                injectedSecretField: 'hacked'
+            });
+
+        expect(createRes.status).toBe(201);
+        expect(createRes.body.badges).toEqual([]);
+        expect(createRes.body.assignee).toBeUndefined();
+        expect(createRes.body.injectedSecretField).toBeUndefined();
+
+        // 2. Form action without formButtonName or with invalid formButtonName is rejected with 400
+        const missingBtnRes = await request(app)
+            .post(`/api/tickets/${createRes.body._id}/action`)
+            .set('Authorization', `Bearer ${tokens.netzwerker}`)
+            .send({
+                actionName: 'bearbeiten',
+                formData: { title: 'Manipuliert ohne Button' }
+            });
+        expect(missingBtnRes.status).toBe(400);
+
+        const invalidBtnRes = await request(app)
+            .post(`/api/tickets/${createRes.body._id}/action`)
+            .set('Authorization', `Bearer ${tokens.netzwerker}`)
+            .send({
+                actionName: 'bearbeiten',
+                formButtonName: 'NichtExistierenderButton',
+                formData: { title: 'Manipuliert' }
+            });
+        expect(invalidBtnRes.status).toBe(400);
+
+        // 3. Formless action ignores injected formData completely
+        const stornoRes = await request(app)
+            .post(`/api/tickets/${createRes.body._id}/action`)
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({
+                actionName: 'stornieren',
+                formData: { title: 'Sollte ignoriert werden', badges: ['eskaliert'] }
+            });
+        expect(stornoRes.status).toBe(200);
+        expect(stornoRes.body.state).toBe('geschlossen.storniert');
+        expect(stornoRes.body.title).toBe('Maus fehlt');
+        expect(stornoRes.body.badges).toEqual([]);
+
+        // 4. Readonly form fields cannot be overwritten by client, while server-side action script CAN write readonly fields
+        const futureDate = new Date(Date.now() + 86400000).toISOString().split('T')[0];
+        const knfRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.schulleiter}`)
+            .send({
+                type: 'Konferenz',
+                title: 'GLK',
+                date: futureDate,
+                timeStart: '14:00',
+                timeEnd: '15:00',
+                calendarMode: 'none',
+                protocol: '<p>Beim Erstellen eingeschleust</p>',
+                protocolApproved: true
+            });
+        expect(knfRes.status).toBe(201);
+        // protocol and protocolApproved are hidden/readonly on create
+        expect(knfRes.body.protocol).toBeUndefined();
+        expect(knfRes.body.protocolApproved).toBeUndefined();
+
+        await request(app)
+            .post(`/api/tickets/${knfRes.body._id}/action`)
+            .set('Authorization', `Bearer ${tokens.schulleiter}`)
+            .send({ actionName: 'durchführen' });
+
+        const protoRes = await request(app)
+            .post(`/api/tickets/${knfRes.body._id}/action`)
+            .set('Authorization', `Bearer ${tokens.schulleiter}`)
+            .send({
+                actionName: 'protokollieren',
+                formButtonName: 'Protokoll finalisieren',
+                formData: {
+                    protocol: '<p>Offizielles Protokoll</p>',
+                    protocolApproved: true // readonly in protokollieren!
+                }
+            });
+        expect(protoRes.status).toBe(200);
+        expect(protoRes.body.state).toBe('offen.protokolliert');
+        expect(protoRes.body.protocolFinalized).toBe(true); // set by action script
+        expect(protoRes.body.protocolApproved).toBeUndefined(); // blocked because readonly
+
+        // In absegnen, protocol is readonly, while action script sets protocolApproved = true
+        const approveRes = await request(app)
+            .post(`/api/tickets/${knfRes.body._id}/action`)
+            .set('Authorization', `Bearer ${tokens.schulleiter}`)
+            .send({
+                actionName: 'absegnen',
+                formButtonName: 'Absegnen & abschließen',
+                formData: {
+                    protocol: '<p>Nachträglich verfälscht</p>'
+                }
+            });
+        expect(approveRes.status).toBe(200);
+        expect(approveRes.body.state).toBe('geschlossen.ok');
+        expect(approveRes.body.protocol).toBe('<p>Offizielles Protokoll</p>');
+        expect(approveRes.body.protocolApproved).toBe(true);
+    });
+
+    it('should redact unreadable subTickets and relatedTickets titles in GET /api/tickets (M15)', async () => {
+        const Ticket = require('../src/models/ticket');
+        const futureDate = new Date(Date.now() + 86400000).toISOString().split('T')[0];
+
+        // Konferenz is readable by all Lehrkräfte
+        const knfRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.schulleiter}`)
+            .send({
+                type: 'Konferenz',
+                title: 'Abteilungskonferenz',
+                date: futureDate,
+                timeStart: '14:00',
+                timeEnd: '15:00',
+                calendarMode: 'none'
+            });
+        expect(knfRes.status).toBe(201);
+        const knf = knfRes.body;
+
+        // Create a confidential Bewirtungsauftrag subticket (readable only by @creator, Schulleitung, Mensateam — NOT lehrer1)
+        const subDoc = await Ticket.create({
+            id: 'BEW-901',
+            type: 'Bewirtungsauftrag',
+            state: 'offen.neu',
+            title: 'Vertrauliche Bewirtung Personalgespräch',
+            description: 'Geheime Details',
+            creator: 'schulleiter',
+            parentTicket: knf.id,
+            links: [{ type: 'relates', ticket: knf.id, creator: 'schulleiter' }]
+        });
+
+        // lehrer1 (ordinary Lehrkraft, not in Mensateam or Schulleitung) fetches Konferenz
+        const teacherRes = await request(app)
+            .get(`/api/tickets?id=${knf.id}`)
+            .set('Authorization', `Bearer ${tokens.lehrer1}`);
+        expect(teacherRes.status).toBe(200);
+        expect(teacherRes.body).toHaveLength(1);
+
+        const teacherKnf = teacherRes.body[0];
+        expect(teacherKnf.subTickets).toHaveLength(1);
+        expect(teacherKnf.subTickets[0]).toEqual({
+            id: 'BEW-901',
+            type: 'Bewirtungsauftrag',
+            state: 'offen.neu',
+            parentTicket: knf.id
+        });
+        expect(teacherKnf.subTickets[0].title).toBeUndefined();
+        expect(teacherKnf.subTickets[0].description).toBeUndefined();
+
+        expect(teacherKnf.relatedTickets).toHaveLength(1);
+        expect(teacherKnf.relatedTickets[0].id).toBe(subDoc.id);
+        expect(teacherKnf.relatedTickets[0].title).toBeUndefined();
+
+        // schulleiter (authorized reader) still sees full subticket and relatedTicket title
+        const slRes = await request(app)
+            .get(`/api/tickets?id=${knf.id}`)
+            .set('Authorization', `Bearer ${tokens.schulleiter}`);
+        expect(slRes.status).toBe(200);
+        expect(slRes.body[0].subTickets[0].title).toBe('Vertrauliche Bewirtung Personalgespräch');
+        expect(slRes.body[0].relatedTickets[0].title).toBe('Vertrauliche Bewirtung Personalgespräch');
+    });
+
+    it('should reject concurrent modifications with stale __v via 409 Conflict (H6)', async () => {
+        const createRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({
+                type: 'IT-Ticket',
+                title: 'Beamer flackert',
+                category: 'Medien',
+                location: 'R202',
+                description: '<p>Initial</p>'
+            });
+        expect(createRes.status).toBe(201);
+        const initialVersion = createRes.body.__v;
+
+        // Another user modifies the ticket in the meantime (e.g. cancels it)
+        const cancelRes = await request(app)
+            .post(`/api/tickets/${createRes.body._id}/action`)
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({ actionName: 'stornieren' });
+        expect(cancelRes.status).toBe(200);
+        expect(cancelRes.body.__v).toBeGreaterThan(initialVersion);
+
+        // Stale edit from EditView carrying old __v must fail with 409 instead of reverting state/data
+        const staleEditRes = await request(app)
+            .post(`/api/tickets/${createRes.body._id}/action`)
+            .set('Authorization', `Bearer ${tokens.netzwerker}`)
+            .send({
+                actionName: 'editieren',
+                __v: initialVersion,
+                formData: {
+                    title: 'Veraltete Bearbeitung',
+                    state: 'offen.neu'
+                }
+            });
+        expect(staleEditRes.status).toBe(409);
+
+        // Fresh edit with current __v succeeds (and still cannot overwrite state)
+        const freshEditRes = await request(app)
+            .post(`/api/tickets/${createRes.body._id}/action`)
+            .set('Authorization', `Bearer ${tokens.netzwerker}`)
+            .send({
+                actionName: 'editieren',
+                __v: cancelRes.body.__v,
+                formData: {
+                    title: 'Aktuelle Bearbeitung',
+                    state: 'offen.neu'
+                }
+            });
+        expect(freshEditRes.status).toBe(200);
+        expect(freshEditRes.body.title).toBe('Aktuelle Bearbeitung');
+        expect(freshEditRes.body.state).toBe('geschlossen.storniert');
     });
 });
 

@@ -233,9 +233,7 @@ async function fetchroom(client, url, csrfToken, roomName) {
 async function fetchtoken(client, url) {
   const indexRes = await client.get(`${url}index.do`);
   const csrfMatch = indexRes.data.match(/"csrfToken":"([^"]+)"/);
-  const csrfToken = csrfMatch ? csrfMatch[1] : null;
-  console.log("token: " + csrfToken);
-  return csrfToken;
+  return csrfMatch ? csrfMatch[1] : null;
 }
 
 async function fetchtimetable(client, url, room, csrfToken) {

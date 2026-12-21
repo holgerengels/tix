@@ -98,4 +98,39 @@ describe('RichTextEditor.vue', () => {
         expect(emits).toBeTruthy();
         expect(emits[0][0]).toBe('');
     });
+
+    it('sanitizes XSS payloads in incoming modelValue and prop updates', async () => {
+        let lastSetHtml = null;
+        const wrapper = mount(RichTextEditor, {
+            props: {
+                modelValue: '<p><strong>Hallo</strong></p><img src=x onerror=alert(1)><script>evil()</script>',
+                label: 'Beschreibung'
+            },
+            global: {
+                stubs: {
+                    QuillEditor: {
+                        name: 'QuillEditor',
+                        template: '<div class="quill-editor-stub"></div>',
+                        props: ['content'],
+                        methods: {
+                            setHTML(html) {
+                                lastSetHtml = html;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        const quill = wrapper.findComponent('.quill-editor-stub');
+        expect(quill.props('content')).toContain('<strong>Hallo</strong>');
+        expect(quill.props('content')).not.toContain('onerror');
+        expect(quill.props('content')).not.toContain('<script');
+
+        await wrapper.setProps({
+            modelValue: '<p><a href="javascript:alert(1)">Klick</a></p><svg onload=alert(2)>'
+        });
+        expect(lastSetHtml).not.toContain('javascript:');
+        expect(lastSetHtml).not.toContain('onload');
+    });
 });

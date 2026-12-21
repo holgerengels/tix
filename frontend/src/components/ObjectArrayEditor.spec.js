@@ -97,4 +97,36 @@ describe('ObjectArrayEditor.vue', () => {
         expect(lastEmitted[0].email).toBe('engels@valckenburgschule.de');
         expect(lastEmitted[0].status).toBe('eingeladen');
     });
+
+    it('should propagate parent readonly flag to all subfields (H7)', () => {
+        const wrapper = mount(ObjectArrayEditor, {
+            props: {
+                field: { ...field, readonly: true },
+                modelValue: [{ name: 'hengels', email: 'engels@valckenburgschule.de', status: 'eingeladen' }]
+            },
+            global: {
+                stubs: {
+                    draggable: {
+                        template: '<div class="draggable-stub"><slot name="item" v-for="(element, index) in list" :element="element" :index="index"></slot></div>',
+                        props: ['modelValue'],
+                        computed: {
+                            list() { return this.modelValue; }
+                        }
+                    },
+                    FormField: {
+                        template: '<div class="form-field-stub" :data-readonly="String(field.readonly)"></div>',
+                        props: ['field', 'modelValue']
+                    },
+                    'wa-icon': true,
+                    'wa-button': true
+                }
+            }
+        });
+
+        const subFieldStubs = wrapper.findAll('.form-field-stub');
+        expect(subFieldStubs.length).toBe(3);
+        subFieldStubs.forEach(stub => {
+            expect(stub.attributes('data-readonly')).toBe('true');
+        });
+    });
 });

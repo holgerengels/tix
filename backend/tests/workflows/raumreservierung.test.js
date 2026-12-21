@@ -113,7 +113,7 @@ describe('Workflow: Raumreservierung', () => {
             ticketPayload.date,
             '14:00',
             '15:00',
-            ticketPayload.description
+            ticketPayload.title
         );
 
         // Verify the event is in the simulated calendar server
@@ -154,7 +154,7 @@ describe('Workflow: Raumreservierung', () => {
             ticketPayload.date,
             '15:00',
             '16:00',
-            ticketPayload.description
+            ticketPayload.title
         );
 
         // Verify that the old event was deleted during verschieben using the new ID-based method

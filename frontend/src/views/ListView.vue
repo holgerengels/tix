@@ -340,15 +340,8 @@ const executeAction = async (ticket, action) => {
     executingActionId.value = actionId;
     
     try {
-        const { _id, __v, type, state, creator, created, updated, log, badges, ...rest } = ticket;
         const payload = {
-            actionName: action.name,
-            formData: { 
-                title: ticket.title,
-                description: ticket.description,
-                assignee: ticket.assignee,
-                ...rest 
-            }
+            actionName: action.name
         };
 
         await ticketsStore.executeAction(ticket._id, payload);

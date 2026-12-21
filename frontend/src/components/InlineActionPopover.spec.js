@@ -75,10 +75,10 @@ describe('InlineActionPopover.vue', () => {
         await assignBtn.trigger('click');
         await flushPromises();
 
-        expect(executeSpy).toHaveBeenCalledWith('t1', expect.objectContaining({
+        expect(executeSpy).toHaveBeenCalledWith('t1', {
             actionName: 'zuweisen',
-            formData: expect.objectContaining({ assignee: 'netz1' })
-        }));
+            formData: { assignee: 'netz1' }
+        });
         expect(wrapper.emitted('done')).toBeTruthy();
     });
 });

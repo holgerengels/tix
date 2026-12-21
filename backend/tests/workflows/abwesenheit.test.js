@@ -256,13 +256,13 @@ describe('Workflow: Abwesenheit', () => {
         const spActions = getActionsForTicket(assignedT1_SP, { username: 'vertretungsplaner', groups: ['Vertretungsplanung', 'Lehrkräfte'] }, 'assigned');
         expect(spActions.map(a => a.name)).toEqual(['bearbeiten']);
 
-        const resAssign = await request(app)
+        const resInArbeit = await request(app)
             .post(`/api/tickets/${t1._id}/action`)
             .set('Authorization', `Bearer ${tokens.vertretungsplaner}`)
-            .send({ actionName: 'bearbeiten', formData: { assignee: 'vertretungsplaner' } });
+            .send({ actionName: 'bearbeiten', formButtonName: 'in Arbeit', formData: { badges: [] } });
 
-        expect(resAssign.status).toBe(200);
-        expect(resAssign.body.assignee).toBe('vertretungsplaner');
+        expect(resInArbeit.status).toBe(200);
+        expect(resInArbeit.body.state).toBe('offen.inArbeit');
 
 
         // --- 5. vertretungsplaner processes t1 and sets to "erledigt" ---

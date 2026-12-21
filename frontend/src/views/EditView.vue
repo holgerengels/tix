@@ -206,9 +206,17 @@ const save = async () => {
         // Wait, the generic 'edit' button pushed in TicketList had name: 'editieren'.
         // Let's stick to that convention.
         
+        const cleanFormData = {};
+        for (const f of (formFields.value || [])) {
+            if (f?.name && f.name !== 'state' && Object.prototype.hasOwnProperty.call(ticketData.value, f.name)) {
+                cleanFormData[f.name] = ticketData.value[f.name];
+            }
+        }
+
         const payload = {
             actionName: 'editieren',
-            formData: ticketData.value
+            ...(ticket.value.__v !== undefined ? { __v: ticket.value.__v } : {}),
+            formData: cleanFormData
         };
 
         await ticketsStore.executeAction(ticket.value._id, payload);

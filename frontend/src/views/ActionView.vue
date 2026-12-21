@@ -70,9 +70,6 @@
                :workflow="config[ticket.type]"
                v-model="actionFormData" 
             />
-            <div v-else-if="autoExecuting" class="loading">
-                <wa-spinner></wa-spinner> Führe Aktion aus...
-            </div>
             <div v-else class="message">
                 Sicher, dass die Aktion <strong>{{ actionDef.name }}</strong> ausgeführt werden soll?
             </div>
@@ -142,7 +139,6 @@ const actionDef = ref(null);
 const currentFormDef = ref(null);
 const loading = ref(true);
 const executing = ref(false);
-const autoExecuting = ref(false);
 const error = ref(null);
 const isDirty = ref(false);
 const user = JSON.parse(localStorage.getItem('user') || '{}');
@@ -215,9 +211,10 @@ const prepareAction = () => {
         return;
     }
 
-    // Initialize Data
-    // Exclude system fields to avoid overwriting them (especially state!)
-    const { _id, __v, type, state, creator, created, updated, log, ...rest } = ticket.value;
+    // Initialize Data: keep read-only ticket metadata (id, type, state, creator, created, updated)
+    // in the evaluation context so DynamicForm expressions behave consistently across all views.
+    // Only configured form fields are sent back to the server in execute().
+    const { _id, __v, log, starredBy, links, subTickets, relatedTickets, ...rest } = ticket.value;
     
     actionFormData.value = { 
         title: ticket.value.title,
@@ -261,11 +258,6 @@ const prepareAction = () => {
             grid: (specificFormDef && specificFormDef.grid) ? specificFormDef.grid : wf.grid,
             actions: specificFormDef ? specificFormDef.actions : []
         };
-    } else {
-        // No Form -> Auto Execute
-        autoExecuting.value = true;
-        execute(null);
-        return;
     }
 
      // Watch for changes after initial load
@@ -297,8 +289,17 @@ const execute = async (btnName = null) => {
 
         const payload = {
             actionName: actionDef.value.name,
-            formData: actionFormData.value
+            ...(ticket.value.__v !== undefined ? { __v: ticket.value.__v } : {})
         };
+        if (currentFormDef.value && Array.isArray(currentFormDef.value.fields)) {
+            const cleanFormData = {};
+            for (const f of currentFormDef.value.fields) {
+                if (f?.name && f.name !== 'state' && Object.prototype.hasOwnProperty.call(actionFormData.value, f.name)) {
+                    cleanFormData[f.name] = actionFormData.value[f.name];
+                }
+            }
+            payload.formData = cleanFormData;
+        }
         if (btnName) payload.formButtonName = btnName;
 
         await ticketsStore.executeAction(ticket.value._id, payload);

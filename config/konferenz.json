@@ -86,7 +86,7 @@
             "label": "Gruppen",
             "type": "Group",
             "multiple": true,
-            "visible": "{{ !ticket.state || ticket.state === 'offen.neu' || ticket.state === 'offen.eingetragen' }}"
+            "visible": "{{ !ticket.id }}"
         },
         {
             "name": "participants",
@@ -120,8 +120,7 @@
                             "abwesend"
                         ],
                         "default": "eingeladen",
-                        "visible": "{{ ticket.state && ticket.state !== 'offen.neu' }}",
-                        "readonly": "{{ ticket.state?.startsWith('geschlossen.') }}"
+                        "visible": "{{ !!ticket.id }}"
                     }
                 ],
                 "validation": {
@@ -139,21 +138,21 @@
             "name": "protocol",
             "label": "Protokoll",
             "type": "RichText",
-            "visible": "{{ ticket.state && ticket.state !== 'offen.neu' }}"
+            "visible": "{{ !!ticket.id }}"
         },
         {
             "name": "protocolFinalized",
             "label": "Protokoll freigegeben",
             "type": "Boolean",
             "readonly": true,
-            "visible": "{{ ticket.state && ticket.state !== 'offen.neu' }}"
+            "visible": "{{ !!ticket.id }}"
         },
         {
             "name": "protocolApproved",
             "label": "Protokoll abgesegnet",
             "type": "Boolean",
             "readonly": true,
-            "visible": "{{ ticket.state && ticket.state !== 'offen.neu' }}"
+            "visible": "{{ !!ticket.id }}"
         },
         {
             "name": "attachments",
@@ -382,6 +381,12 @@
         {
             "name": "aendern",
             "title": "Konferenzangaben ändern",
+            "fields": [
+                {
+                    "name": "groups",
+                    "visible": true
+                }
+            ],
             "actions": [
                 {
                     "name": "Änderungen speichern",

@@ -102,7 +102,7 @@ describe('Workflow: IT-Ticket', () => {
             .post(`/api/tickets/${t1._id}/action`)
             .set('Authorization', `Bearer ${tokens.netzwerker}`) // let netzwerker take it
             .send({
-                actionName: 'bearbeiten',
+                actionName: 'zuweisen',
                 formData: { assignee: 'netzwerker' }
             });
 

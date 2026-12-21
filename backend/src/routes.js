@@ -13,7 +13,7 @@ const mongoose = require('mongoose');
 const crypto = require('crypto');
 const vm = require('vm');
 const { runBotsForTicket } = require('./bots');
-const { evaluateTemplate, computeSummary } = require('./validation');
+const { evaluateTemplate, computeSummary, sanitizeSingleLine, sanitizeTicketInput, filterWritableFields } = require('./validation');
 const { createRateLimiter } = require('./utils/rateLimit');
 
 const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -233,12 +233,13 @@ function sanitizeSubscriptionFilter(rawFilter) {
 
 /**
  * Attaches `relatedTickets` to each ticket (plain objects):
- *   [{ id, type, state, title, linkType, direction: 'out' | 'in' }]
+ *   [{ id, type, state, title?, linkType, direction: 'out' | 'in' }]
  * Outgoing links are stored on the ticket itself, incoming links are derived
  * from other tickets referencing it via `links.ticket`.
+ * `title` is only exposed if `user` has read access to the related ticket.
  */
-const attachRelatedTickets = async (tickets, ticketIds) => {
-    const projection = { id: 1, type: 1, state: 1, title: 1, links: 1 };
+const attachRelatedTickets = async (tickets, ticketIds, user = null) => {
+    const projection = { id: 1, type: 1, state: 1, title: 1, creator: 1, assignee: 1, links: 1 };
     const outgoingIds = [...new Set(tickets.flatMap(t => (t.links || []).map(l => l.ticket)))];
 
     const [targets, referencing] = await Promise.all([
@@ -246,9 +247,12 @@ const attachRelatedTickets = async (tickets, ticketIds) => {
         Ticket.find({ 'links.ticket': { $in: ticketIds } }, projection).lean()
     ]);
     const targetsById = Object.fromEntries(targets.map(t => [t.id, t]));
-    const summarize = (t, linkType, direction) => ({
-        id: t.id, type: t.type, state: t.state, title: t.title, linkType, direction
-    });
+    const summarize = (t, linkType, direction) => {
+        const readable = !user || canReadTicket(t, user);
+        return readable
+            ? { id: t.id, type: t.type, state: t.state, title: t.title, linkType, direction }
+            : { id: t.id, type: t.type, state: t.state, linkType, direction };
+    };
 
     tickets.forEach(t => {
         const related = [];
@@ -809,7 +813,7 @@ router.get('/tickets', verifyToken, async (req, res) => {
         const docTickets = await Ticket.find(finalQuery).sort({ created: -1 }).limit(200);
         const tickets = docTickets.map(t => t.toObject());
 
-        // Load subtickets efficiently
+        // Load subtickets efficiently (filter details by read permission - M15)
         const ticketIds = tickets.map(t => t.id).filter(id => id);
         if (ticketIds.length > 0) {
             const allSubTickets = await Ticket.find({ parentTicket: { $in: ticketIds } }).lean();
@@ -817,7 +821,10 @@ router.get('/tickets', verifyToken, async (req, res) => {
                 const subTicketsByParent = {};
                 allSubTickets.forEach(sub => {
                     if (!subTicketsByParent[sub.parentTicket]) subTicketsByParent[sub.parentTicket] = [];
-                    subTicketsByParent[sub.parentTicket].push(sub);
+                    const visibleSub = canReadTicket(sub, req.user)
+                        ? sub
+                        : { id: sub.id, type: sub.type, state: sub.state, parentTicket: sub.parentTicket };
+                    subTicketsByParent[sub.parentTicket].push(visibleSub);
                 });
                 tickets.forEach(t => {
                     if (subTicketsByParent[t.id]) {
@@ -826,7 +833,7 @@ router.get('/tickets', verifyToken, async (req, res) => {
                 });
             }
 
-            await attachRelatedTickets(tickets, ticketIds);
+            await attachRelatedTickets(tickets, ticketIds, req.user);
         }
 
         res.json(tickets);
@@ -875,20 +882,13 @@ router.post('/tickets', verifyToken, async (req, res) => {
             return res.status(403).json({ message: 'Not authorized to create tickets of this type' });
         }
 
-        // Validation
-        const { validateTicket } = require('./validation');
-        const validationResult = await validateTicket(req.body, wf, null, req.user, 'create');
-        if (!validationResult.isValid) {
-            return res.status(400).json({
-                message: `Validation failed: ${validationResult.errors.join(', ')}`
-            });
-        }
-
-        if (req.body.parentTicket && !reopenAction) {
+        let validatedParentId;
+        if (req.body.parentTicket !== undefined && req.body.parentTicket !== null && req.body.parentTicket !== '' && !reopenAction) {
             if (typeof req.body.parentTicket !== 'string') {
                 return res.status(400).json({ message: 'Invalid parentTicket parameter' });
             }
-            const parent = await Ticket.findOne({ id: req.body.parentTicket });
+            const cleanParentId = sanitizeSingleLine(req.body.parentTicket);
+            const parent = await Ticket.findOne({ id: cleanParentId });
             if (!parent) {
                 return res.status(400).json({ message: 'Parent ticket not found' });
             }
@@ -904,11 +904,32 @@ router.post('/tickets', verifyToken, async (req, res) => {
             if (!allowed) {
                 return res.status(400).json({ message: 'This ticket type is not allowed as a subticket for the given parent in its current state or you do not have permission' });
             }
+            validatedParentId = parent.id;
         }
 
-        const body = { ...req.body };
+        const sanitizedInput = sanitizeTicketInput(req.body, wf);
+        const createEvalContext = {
+            ...sanitizedInput,
+            id: undefined,
+            state: undefined,
+            type,
+            creator: req.user.username
+        };
+        const body = filterWritableFields(sanitizedInput, wf, {
+            ticketContext: createEvalContext,
+            user: req.user
+        });
         PROTECTED_CREATE_FIELDS.forEach(f => delete body[f]);
         if (reopenAction) REOPEN_EXCLUDED_FIELDS.forEach(f => delete body[f]);
+
+        // Validation
+        const { validateTicket } = require('./validation');
+        const validationResult = await validateTicket(body, wf, null, req.user, 'create');
+        if (!validationResult.isValid) {
+            return res.status(400).json({
+                message: `Validation failed: ${validationResult.errors.join(', ')}`
+            });
+        }
 
         if (body.attachments !== undefined) {
             const existingAttachments = predecessor ? predecessor.attachments : [];
@@ -920,9 +941,10 @@ router.post('/tickets', verifyToken, async (req, res) => {
 
         const ticketData = {
             ...body,
+            ...(validatedParentId ? { parentTicket: validatedParentId } : {}),
             type: type,
-            title: body.titel || body.title,
-            description: body.beschreibung || body.description,
+            title: body.title,
+            description: body.description,
             creator: req.user.username,
             created: new Date(),
             state: 'offen.neu'
@@ -1076,6 +1098,17 @@ router.post('/tickets/:id/action', verifyToken, async (req, res) => {
         // Check permission
         if (!matchesActionGroups(action.groups, ticket, req.user)) return res.status(403).json({ message: 'Not authorized' });
 
+        // Optimistic concurrency check (H6)
+        const expectedVersion = req.body?.__v !== undefined ? req.body.__v : formData?.__v;
+        if (expectedVersion !== undefined && expectedVersion !== null) {
+            const parsedVersion = Number(expectedVersion);
+            if (!Number.isInteger(parsedVersion) || parsedVersion !== (ticket.__v ?? 0)) {
+                return res.status(409).json({
+                    message: 'Das Ticket wurde zwischenzeitlich geändert. Bitte Seite neu laden.'
+                });
+            }
+        }
+
         if (action.link === 'duplicate' || action.duplicate) {
             const { targetTicketId, comment, starTarget = true } = req.body || {};
             if (typeof targetTicketId !== 'string' || !targetTicketId.trim()) {
@@ -1115,6 +1148,7 @@ router.post('/tickets/:id/action', verifyToken, async (req, res) => {
             const newSummary = computeSummary(ticket, currentWfForSummary);
             if (newSummary !== undefined) ticket.summary = newSummary;
 
+            ticket.increment();
             await ticket.save();
 
             // Optional comment on duplicate
@@ -1156,23 +1190,28 @@ router.post('/tickets/:id/action', verifyToken, async (req, res) => {
             await runBotsForTicket(ticket);
 
             const responseObj = ticket.toObject();
-            await attachRelatedTickets([responseObj], [responseObj.id]);
+            await attachRelatedTickets([responseObj], [responseObj.id], req.user);
             return res.json(responseObj);
         }
 
-        // Determine Script to run
+        // Determine Script to run and validate form button (H3)
         let scriptToRun = null;
+        let formDef = null;
 
         if (action.form) {
-            // If action has a form, it MUST be triggered via a valid form button to run a script
-            if (formButtonName) {
-                const formDef = wf.forms.find(f => f.name === action.form);
-                if (formDef) {
-                    const btn = formDef.actions.find(b => b.name === formButtonName);
-                    if (btn) {
-                        scriptToRun = btn.script;
-                    }
+            formDef = wf.forms?.find(f => f.name === action.form) || null;
+            if (!formDef) {
+                return res.status(400).json({ message: `Formular '${action.form}' nicht gefunden.` });
+            }
+            if (Array.isArray(formDef.actions) && formDef.actions.length > 0) {
+                if (typeof formButtonName !== 'string' || !formButtonName.trim()) {
+                    return res.status(400).json({ message: 'Formular-Aktion erfordert einen gültigen Button (formButtonName).' });
                 }
+                const btn = formDef.actions.find(b => b.name === formButtonName);
+                if (!btn) {
+                    return res.status(400).json({ message: `Ungültiger Formular-Button '${formButtonName}'.` });
+                }
+                scriptToRun = btn.script;
             }
         } else {
             // Regular action without form
@@ -1180,9 +1219,36 @@ router.post('/tickets/:id/action', verifyToken, async (req, res) => {
         }
 
         if (formData && typeof formData === 'object' && !Array.isArray(formData)) {
-            if (Object.prototype.hasOwnProperty.call(formData, 'attachments')) {
+            const sanitizedFormData = sanitizeTicketInput(formData, wf, formDef?.fields || null);
+            let writableFormData = {};
+
+            if (action.form || actionName === 'editieren') {
+                const baseObj = ticket.toObject();
+                const evalContext = {
+                    ...baseObj,
+                    ...Object.fromEntries(
+                        Object.entries(sanitizedFormData).filter(([k]) => !PROTECTED_ACTION_FIELDS.has(k))
+                    ),
+                    id: baseObj.id,
+                    type: baseObj.type,
+                    state: baseObj.state,
+                    creator: baseObj.creator
+                };
+                writableFormData = filterWritableFields(sanitizedFormData, wf, {
+                    formFields: formDef?.fields || null,
+                    ticketContext: evalContext,
+                    user: req.user,
+                    forceAllVisible: actionName === 'editieren'
+                });
+            } else if (action.inline === 'assign') {
+                if (Object.prototype.hasOwnProperty.call(sanitizedFormData, 'assignee')) {
+                    writableFormData = { assignee: sanitizedFormData.assignee };
+                }
+            }
+
+            if (Object.prototype.hasOwnProperty.call(writableFormData, 'attachments')) {
                 const attachmentsAllowed = await verifyAttachmentOwnership(
-                    formData.attachments,
+                    writableFormData.attachments,
                     ticket.get('attachments'),
                     req.user
                 );
@@ -1191,10 +1257,10 @@ router.post('/tickets/:id/action', verifyToken, async (req, res) => {
                 }
             }
 
-            Object.keys(formData)
+            Object.keys(writableFormData)
                 .filter(key => !PROTECTED_ACTION_FIELDS.has(key))
                 .forEach(key => {
-                    ticket.set(key, formData[key]);
+                    ticket.set(key, writableFormData[key]);
                     ticket.markModified(key);
                 });
         }
@@ -1232,6 +1298,7 @@ router.post('/tickets/:id/action', verifyToken, async (req, res) => {
             const currentWfForSummary = workflowEngine.getWorkflowForType(ticket.type);
             const newSummary = computeSummary(ticket, currentWfForSummary);
             if (newSummary !== undefined) ticket.summary = newSummary;
+            ticket.increment();
             await ticket.save();
         }
 
@@ -1809,6 +1876,7 @@ router.post('/tickets/:id/undo', verifyToken, async (req, res) => {
         const newSummary = computeSummary(ticket, undoWf);
         if (newSummary !== undefined) ticket.summary = newSummary;
 
+        ticket.increment();
         await ticket.save();
 
         // 6. Delete Log

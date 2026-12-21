@@ -143,18 +143,12 @@ const fetchAssignees = async () => {
     }
 };
 
-const executeActionDirect = async (ticketObj, actionDef) => {
+const executeActionDirect = async (ticketObj, actionDef, formData = undefined) => {
     loading.value = true;
     try {
-        const { _id, __v, type, state, creator, created, updated, log, badges, ...rest } = ticketObj;
         const payload = {
             actionName: actionDef.name,
-            formData: { 
-                title: ticketObj.title,
-                description: ticketObj.description,
-                assignee: ticketObj.assignee,
-                ...rest 
-            }
+            ...(formData ? { formData } : {})
         };
 
         await ticketsStore.executeAction(ticketObj._id, payload);
@@ -188,9 +182,7 @@ const submitComment = async () => {
 
 const submitAssign = async () => {
     if (assignee.value) {
-        // Optimistic target copy
-        const updatedTicket = { ...props.ticket, assignee: assignee.value };
-        await executeActionDirect(updatedTicket, props.action);
+        await executeActionDirect(props.ticket, props.action, { assignee: assignee.value });
     }
 };
 </script>

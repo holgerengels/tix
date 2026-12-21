@@ -11,6 +11,28 @@ const PORT = process.env.PORT || 3000;
 // Middleware
 app.use(cors());
 
+// Security headers & Content-Security-Policy (mitigates XSS / clickjacking / MIME sniffing)
+app.use((req, res, next) => {
+    res.setHeader(
+        'Content-Security-Policy',
+        [
+            "default-src 'self'",
+            "script-src 'self'",
+            "style-src 'self' 'unsafe-inline'",
+            "img-src 'self' data: blob: https://cdn.jsdelivr.net",
+            "font-src 'self' data:",
+            "connect-src 'self' https://cdn.jsdelivr.net",
+            "object-src 'none'",
+            "base-uri 'self'",
+            "frame-ancestors 'self'"
+        ].join('; ')
+    );
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'same-origin');
+    next();
+});
+
 // Skip JSON body parsing for attachment upload route (needs raw streaming)
 app.use((req, res, next) => {
     if (req.path === '/api/attachments' && req.method === 'POST') {
