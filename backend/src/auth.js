@@ -118,6 +118,7 @@ function loadJwtSecrets() {
 const { jwtSecret: SECRET_KEY, refreshSecret: REFRESH_SECRET_KEY } = loadJwtSecrets();
 const ACCESS_TOKEN_EXPIRY = '1h';
 const REFRESH_TOKEN_EXPIRY = (settings.server && settings.server.refreshTokenExpiry) || '30d';
+const MAX_SESSION_EXTEND_SECONDS = 12 * 60 * 60; // Cap /extend sliding session at 12 hours without re-auth/refresh
 
 const LDAP_CONNECT_TIMEOUT = 5000;
 const LDAP_TIMEOUT = 10000;
@@ -201,7 +202,8 @@ const login = async (username, password, isPwa) => {
             await mergeSubstituteGroups(user.username, groups);
 
             const lowerUsername = user.username.toLowerCase();
-            const token = jwt.sign({ username: lowerUsername, groups }, SECRET_KEY, { algorithm: JWT_ALGORITHM, expiresIn: ACCESS_TOKEN_EXPIRY });
+            const sessionStart = Math.floor(Date.now() / 1000);
+            const token = jwt.sign({ username: lowerUsername, groups, sessionStart }, SECRET_KEY, { algorithm: JWT_ALGORITHM, expiresIn: ACCESS_TOKEN_EXPIRY });
             const result = { token, user: { username: lowerUsername, groups } };
             if (isPwa) result.refreshToken = generateRefreshToken(lowerUsername, groups);
             return result;
@@ -387,7 +389,8 @@ const login = async (username, password, isPwa) => {
                             await mergeSubstituteGroups(username, groups);
 
                             const lowerUsername = username.toLowerCase();
-                            const token = jwt.sign({ username: lowerUsername, groups: groups }, SECRET_KEY, { algorithm: JWT_ALGORITHM, expiresIn: ACCESS_TOKEN_EXPIRY });
+                            const sessionStart = Math.floor(Date.now() / 1000);
+                            const token = jwt.sign({ username: lowerUsername, groups: groups, sessionStart }, SECRET_KEY, { algorithm: JWT_ALGORITHM, expiresIn: ACCESS_TOKEN_EXPIRY });
                             const result = { token, user: { username: lowerUsername, groups: groups } };
                             if (isPwa) result.refreshToken = generateRefreshToken(lowerUsername, groups);
                             finish(result);
@@ -810,10 +813,25 @@ const refreshAccessToken = async (refreshToken) => {
             return null;
         }
         const lowerUsername = (decoded.username || '').toLowerCase();
-        const groups = [...decoded.groups];
+        let groups = Array.isArray(decoded.groups) ? [...decoded.groups] : [];
+
+        // In LDAP mode, revalidate user existence and current group membership instead of trusting stale 30d token groups
+        if (!isMockAuthMode() && settings.server && settings.server.ldap) {
+            const currentUsers = await getUsers([], false);
+            if (currentUsers.length > 0) {
+                const liveUser = currentUsers.find(u => (u.username || '').toLowerCase() === lowerUsername);
+                if (!liveUser) {
+                    console.warn(`[Auth] Refresh denied: user ${lowerUsername} no longer present in LDAP.`);
+                    return null;
+                }
+                groups = Array.isArray(liveUser.groups) ? [...liveUser.groups] : [];
+            }
+        }
+
         await mergeSubstituteGroups(lowerUsername, groups);
+        const sessionStart = Math.floor(Date.now() / 1000);
         const newAccessToken = jwt.sign(
-            { username: lowerUsername, groups },
+            { username: lowerUsername, groups, sessionStart },
             SECRET_KEY,
             { algorithm: JWT_ALGORITHM, expiresIn: ACCESS_TOKEN_EXPIRY }
         );
@@ -824,10 +842,15 @@ const refreshAccessToken = async (refreshToken) => {
     }
 };
 
-const extendAccessToken = (username, groups) => {
+const extendAccessToken = (username, groups, sessionStart = null) => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const effectiveStart = typeof sessionStart === 'number' ? sessionStart : nowSec;
+    if (nowSec - effectiveStart > MAX_SESSION_EXTEND_SECONDS) {
+        return null;
+    }
     const lowerUsername = (username || '').toLowerCase();
     const token = jwt.sign(
-        { username: lowerUsername, groups: groups },
+        { username: lowerUsername, groups: groups, sessionStart: effectiveStart },
         SECRET_KEY,
         { algorithm: JWT_ALGORITHM, expiresIn: ACCESS_TOKEN_EXPIRY }
     );
@@ -904,7 +927,13 @@ const updateUserSettings = async (username, newSettings) => {
             update.notificationUri = normalizeNotificationUri(newSettings.notificationUri);
         }
         if (newSettings.substitutedBy !== undefined) {
-            update.substitutedBy = newSettings.substitutedBy.map(u => u.toLowerCase());
+            if (!Array.isArray(newSettings.substitutedBy) || !newSettings.substitutedBy.every(u => typeof u === 'string')) {
+                const err = new Error('substitutedBy must be an array of usernames');
+                err.statusCode = 400;
+                err.isValidationError = true;
+                throw err;
+            }
+            update.substitutedBy = newSettings.substitutedBy.map(u => u.trim().toLowerCase()).filter(Boolean);
         }
         await User.findOneAndUpdate(
             { username },

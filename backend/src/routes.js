@@ -10,9 +10,92 @@ const User = require('./models/user');
 const workflowEngine = require('./workflow');
 const { canComment, canDelete, canReadTicket, matchesActionGroups } = require('./workflow');
 const mongoose = require('mongoose');
+const crypto = require('crypto');
 const vm = require('vm');
 const { runBotsForTicket } = require('./bots');
 const { evaluateTemplate, computeSummary } = require('./validation');
+const { createRateLimiter } = require('./utils/rateLimit');
+
+const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const asString = (val) => (typeof val === 'string' ? val : '');
+const asStringArray = (val) => (
+    Array.isArray(val)
+        ? val.filter(v => typeof v === 'string' && v.length > 0)
+        : (typeof val === 'string' && val.length > 0 ? [val] : [])
+);
+
+const loginRateLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 15,
+    keyGenerator: (req) => {
+        const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+        const uname = typeof req.body?.username === 'string' ? req.body.username.trim().toLowerCase() : '';
+        return `${ip}:${uname}`;
+    },
+    message: 'Zu viele Anmeldeversuche. Bitte später erneut versuchen.'
+});
+
+const refreshRateLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 30,
+    keyGenerator: (req) => {
+        const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+        const token = typeof req.body?.refreshToken === 'string' ? req.body.refreshToken : '';
+        const tokenHash = token ? crypto.createHash('sha256').update(token).digest('hex').slice(0, 16) : 'missing';
+        return `${ip}:${tokenHash}`;
+    },
+    message: 'Zu viele Token-Anfragen. Bitte später erneut versuchen.'
+});
+
+/**
+ * Validates Web Push subscription endpoint URLs to prevent SSRF against internal/private network services.
+ */
+function isValidPushEndpoint(endpoint) {
+    if (typeof endpoint !== 'string' || endpoint.length === 0 || endpoint.length > 2048) {
+        return false;
+    }
+    let parsed;
+    try {
+        parsed = new URL(endpoint);
+    } catch (_) {
+        return false;
+    }
+    if (parsed.protocol !== 'https:') return false;
+    const host = (parsed.hostname || '').toLowerCase();
+    if (!host) return false;
+    if (
+        host === 'localhost' ||
+        host === '::1' ||
+        host === '[::1]' ||
+        host.endsWith('.local') ||
+        host.endsWith('.internal') ||
+        host.endsWith('.localhost') ||
+        !host.includes('.')
+    ) {
+        return false;
+    }
+    // Block IPv4 private, loopback, link-local, and CGNAT ranges
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+        const parts = host.split('.').map(Number);
+        const [a, b] = parts;
+        if (
+            a === 0 ||
+            a === 10 ||
+            a === 127 ||
+            (a === 169 && b === 254) ||
+            (a === 172 && b >= 16 && b <= 31) ||
+            (a === 192 && b === 168) ||
+            (a === 100 && b >= 64 && b <= 127)
+        ) {
+            return false;
+        }
+    }
+    // Block IPv6 literals (typically internal/link-local/ULA)
+    if (host.startsWith('[') || host.includes(':')) {
+        return false;
+    }
+    return true;
+}
 
 // State the predecessor is moved to on reopen. It must not offer a reopen action itself,
 // which prevents reopening the same ticket twice.
@@ -181,7 +264,7 @@ const attachRelatedTickets = async (tickets, ticketIds) => {
 };
 
 // Auth
-router.post('/login', async (req, res) => {
+router.post('/login', loginRateLimiter, async (req, res) => {
     const { username, password, isPwa } = req.body || {};
     if (typeof username !== 'string' || typeof password !== 'string' || !username.trim() || password.length === 0) {
         return res.status(401).json({ message: 'Invalid credentials' });
@@ -196,10 +279,10 @@ router.post('/login', async (req, res) => {
     }
 });
 
-router.post('/refresh', async (req, res) => {
+router.post('/refresh', refreshRateLimiter, async (req, res) => {
     try {
-        const { refreshToken } = req.body;
-        if (!refreshToken) return res.status(400).json({ message: 'Refresh token required' });
+        const { refreshToken } = req.body || {};
+        if (typeof refreshToken !== 'string' || !refreshToken) return res.status(400).json({ message: 'Refresh token required' });
 
         const { refreshAccessToken } = require('./auth');
         const result = await refreshAccessToken(refreshToken);
@@ -217,7 +300,10 @@ router.post('/refresh', async (req, res) => {
 
 router.post('/extend', verifyToken, (req, res) => {
     const { extendAccessToken } = require('./auth');
-    const result = extendAccessToken(req.user.username, req.user.groups);
+    const result = extendAccessToken(req.user.username, req.user.groups, req.user.sessionStart);
+    if (!result) {
+        return res.status(401).json({ message: 'Session extension limit reached; please re-authenticate' });
+    }
     res.json(result);
 });
 
@@ -235,8 +321,11 @@ router.get('/users', verifyToken, async (req, res) => {
     try {
         const { getUsers } = require('./auth');
         // Expecting comma separated groups in query: ?groups=Lehrkräfte,Admin
-        const groups = req.query.groups ? req.query.groups.split(',').filter(g => g.trim()) : [];
-        const forceFetch = req.query.forceFetch === 'true';
+        const groups = typeof req.query.groups === 'string'
+            ? req.query.groups.split(',').filter(g => g.trim())
+            : [];
+        // Restrict uncached LDAP forceFetch to administrators to prevent LDAP DoS
+        const forceFetch = req.query.forceFetch === 'true' && workflowEngine.isAdmin(req.user.groups);
         res.json(await getUsers(groups, forceFetch));
     } catch (err) {
         console.error('Error fetching users:', err);
@@ -262,6 +351,9 @@ router.get('/config', verifyToken, (req, res) => {
 });
 
 router.post('/config/reload', verifyToken, (req, res) => {
+    if (!workflowEngine.isAdmin(req.user.groups)) {
+        return res.status(403).json({ message: 'Admin access required' });
+    }
     try {
         workflowEngine.loadWorkflows();
         res.json({ message: 'Workflows reloaded' });
@@ -350,13 +442,13 @@ router.put('/users/:username/substitutes', verifyToken, async (req, res) => {
         if (!req.user.groups.includes('Administration') && req.user.username !== targetUsername) {
             return res.status(403).json({ message: 'Not authorized' });
         }
-        const { substitutedBy } = req.body;
-        if (!Array.isArray(substitutedBy)) {
+        const { substitutedBy } = req.body || {};
+        if (!Array.isArray(substitutedBy) || !substitutedBy.every(u => typeof u === 'string')) {
             return res.status(400).json({ message: 'substitutedBy must be an array of usernames' });
         }
         await User.findOneAndUpdate(
             { username: targetUsername },
-            { $set: { substitutedBy: substitutedBy.map(u => u.toLowerCase()) } },
+            { $set: { substitutedBy: substitutedBy.map(u => u.trim().toLowerCase()).filter(Boolean) } },
             { upsert: true }
         );
         res.json({ message: 'Substitutes updated' });
@@ -508,18 +600,18 @@ router.get('/tickets', verifyToken, async (req, res) => {
     // 2. Granular Filters
     const sensitiveFilters = [];
 
-    if (type) {
-        const types = Array.isArray(type) ? type : [type];
+    const types = asStringArray(type);
+    if (types.length > 0) {
         sensitiveFilters.push({ type: { $in: types } });
     }
-    if (status) {
-        const statuses = Array.isArray(status) ? status : [status];
+    const statuses = asStringArray(status);
+    if (statuses.length > 0) {
         const exactStates = [];
         const regexConditions = [];
 
         statuses.forEach(s => {
-            if (typeof s === 'string' && s.endsWith('.*')) {
-                const prefix = s.replace('.*', '');
+            if (s.endsWith('.*')) {
+                const prefix = escapeRegex(s.slice(0, -2));
                 regexConditions.push({ state: { $regex: `^${prefix}`, $options: 'i' } });
             } else if (s) {
                 exactStates.push(s);
@@ -542,8 +634,9 @@ router.get('/tickets', verifyToken, async (req, res) => {
             sensitiveFilters.push({ $or: orClauses });
         }
     }
-    if (action) {
-        const escapedAction = action.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const actionStr = asString(action);
+    if (actionStr) {
+        const escapedAction = escapeRegex(actionStr);
         const actionRegex = new RegExp(escapedAction, 'i');
         const allWorkflows = workflowEngine.getWorkflows();
         const statesByType = {};
@@ -594,10 +687,12 @@ router.get('/tickets', verifyToken, async (req, res) => {
         return cachedAllUsers;
     };
 
-    if (creator) {
+    const creatorStr = asString(creator);
+    if (creatorStr) {
+        const escapedCreator = escapeRegex(creatorStr);
         try {
             const allUsers = await loadAllUsers();
-            const searchRegex = new RegExp(creator, 'i');
+            const searchRegex = new RegExp(escapedCreator, 'i');
             const matchedUsernames = allUsers
                 .filter(u => searchRegex.test(u.username) || searchRegex.test(u.displayName))
                 .map(u => u.username);
@@ -608,13 +703,15 @@ router.get('/tickets', verifyToken, async (req, res) => {
                 sensitiveFilters.push({ creator: '___NO_MATCH___' });
             }
         } catch (e) {
-            sensitiveFilters.push({ creator: { $regex: creator, $options: 'i' } });
+            sensitiveFilters.push({ creator: { $regex: escapedCreator, $options: 'i' } });
         }
     }
-    if (assignee) {
+    const assigneeStr = asString(assignee);
+    if (assigneeStr) {
+        const escapedAssignee = escapeRegex(assigneeStr);
         try {
             const allUsers = await loadAllUsers();
-            const searchRegex = new RegExp(assignee, 'i');
+            const searchRegex = new RegExp(escapedAssignee, 'i');
             const matchedUsernames = allUsers
                 .filter(u => searchRegex.test(u.username) || searchRegex.test(u.displayName))
                 .map(u => u.username);
@@ -625,33 +722,44 @@ router.get('/tickets', verifyToken, async (req, res) => {
                 sensitiveFilters.push({ assignee: '___NO_MATCH___' });
             }
         } catch (e) {
-            sensitiveFilters.push({ assignee: { $regex: assignee, $options: 'i' } });
+            sensitiveFilters.push({ assignee: { $regex: escapedAssignee, $options: 'i' } });
         }
     }
-    if (req.query.id) sensitiveFilters.push({ id: req.query.id }); // Exact match for ID (e.e. ABW-1)
+    const idStr = asString(req.query.id);
+    if (idStr) sensitiveFilters.push({ id: idStr }); // Exact match for ID (e.g. ABW-1)
     if (assignmentType === 'personal') sensitiveFilters.push({ assignee: user.username }); // Filter for purely personal assignment
     if (req.query.starred === 'true' || req.query.starred === true) sensitiveFilters.push({ starredBy: user.username });
 
-    if (dateFrom || dateTo) {
+    const dateFromStr = asString(dateFrom);
+    const dateToStr = asString(dateTo);
+    if (dateFromStr || dateToStr) {
         let dateQuery = {};
-        if (dateFrom) dateQuery.$gte = new Date(dateFrom);
-        if (dateTo) {
-            const d = new Date(dateTo);
-            // Set time to end of day to include all tickets from that date
-            d.setHours(23, 59, 59, 999);
-            dateQuery.$lte = d;
+        if (dateFromStr) {
+            const dFrom = new Date(dateFromStr);
+            if (!isNaN(dFrom.getTime())) dateQuery.$gte = dFrom;
         }
-        sensitiveFilters.push({ created: dateQuery });
+        if (dateToStr) {
+            const d = new Date(dateToStr);
+            if (!isNaN(d.getTime())) {
+                // Set time to end of day to include all tickets from that date
+                d.setHours(23, 59, 59, 999);
+                dateQuery.$lte = d;
+            }
+        }
+        if (Object.keys(dateQuery).length > 0) {
+            sensitiveFilters.push({ created: dateQuery });
+        }
     }
 
-    if (badge) {
-        const badges = Array.isArray(badge) ? badge : [badge];
+    const badges = asStringArray(badge);
+    if (badges.length > 0) {
         sensitiveFilters.push({ badges: { $in: badges } });
     }
 
     // Fulltext search across key fields
-    if (search) {
-        const escapedSearch = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const searchStr = asString(search);
+    if (searchStr) {
+        const escapedSearch = escapeRegex(searchStr);
         const searchConditions = [
             { title: { $regex: escapedSearch, $options: 'i' } },
             { id: { $regex: escapedSearch, $options: 'i' } },
@@ -835,7 +943,7 @@ router.post('/tickets', verifyToken, async (req, res) => {
             const claimed = await Ticket.findOneAndUpdate(
                 { _id: predecessor._id, state: predecessor.state },
                 { $set: { state: REOPEN_STATE } },
-                { new: true }
+                { returnDocument: 'after' }
             );
             if (!claimed) {
                 return res.status(409).json({ message: `Ticket ${predecessor.id} wurde bereits wiedereröffnet.` });
@@ -851,7 +959,7 @@ router.post('/tickets', verifyToken, async (req, res) => {
                     const counter = await Counter.findByIdAndUpdate(
                         wf.abbreviation,
                         { $inc: { seq: 1 } },
-                        { new: true, upsert: true }
+                        { returnDocument: 'after', upsert: true }
                     );
                     ticketData.id = `${wf.abbreviation}-${counter.seq}`;
                 } catch (err) {
@@ -906,7 +1014,10 @@ router.post('/tickets', verifyToken, async (req, res) => {
 
 router.post('/tickets/:id/action', verifyToken, async (req, res) => {
     try {
-        const { actionName, formData, formButtonName } = req.body;
+        const { actionName, formData, formButtonName } = req.body || {};
+        if (typeof actionName !== 'string' || !actionName.trim()) {
+            return res.status(400).json({ message: 'Invalid action' });
+        }
 
         if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ message: 'Ticket not found' });
         const ticket = await Ticket.findById(req.params.id);
@@ -966,8 +1077,8 @@ router.post('/tickets/:id/action', verifyToken, async (req, res) => {
         if (!matchesActionGroups(action.groups, ticket, req.user)) return res.status(403).json({ message: 'Not authorized' });
 
         if (action.link === 'duplicate' || action.duplicate) {
-            const { targetTicketId, comment, starTarget = true } = req.body;
-            if (!targetTicketId) {
+            const { targetTicketId, comment, starTarget = true } = req.body || {};
+            if (typeof targetTicketId !== 'string' || !targetTicketId.trim()) {
                 return res.status(400).json({ message: 'Ziel-Ticket fehlt.' });
             }
 
@@ -1206,7 +1317,7 @@ router.post('/tickets/:id/star', verifyToken, async (req, res) => {
         const updatedTicket = await Ticket.findByIdAndUpdate(
             ticket._id,
             { $addToSet: { starredBy: req.user.username } },
-            { new: true }
+            { returnDocument: 'after' }
         );
 
         res.json({
@@ -1230,11 +1341,12 @@ router.delete('/tickets/:id/star', verifyToken, async (req, res) => {
             ticket = await Ticket.findOne({ id: req.params.id });
         }
         if (!ticket) return res.status(404).json({ message: 'Ticket not found' });
+        if (!canReadTicket(ticket, req.user)) return res.status(403).json({ message: 'Forbidden' });
 
         const updatedTicket = await Ticket.findByIdAndUpdate(
             ticket._id,
             { $pull: { starredBy: req.user.username } },
-            { new: true }
+            { returnDocument: 'after' }
         );
 
         res.json({
@@ -1323,17 +1435,55 @@ router.post('/tickets/:id/comments', verifyToken, async (req, res) => {
                 dataAfter: ticket.toObject() // Snapshot (unchanged, but current state)
             }).save();
 
-            // Immediately notify mentioned users
-            if (mentions.length > 0) {
+            // Immediately notify mentioned users who are allowed to read this ticket
+            const targetMentions = mentions.filter(username => username !== req.user.username.toLowerCase());
+            if (targetMentions.length > 0) {
+                const { getUsers } = require('./auth');
                 const { notifyMentionedUser } = require('./publisher');
-                for (const username of mentions) {
-                    if (username !== req.user.username.toLowerCase()) {
-                        notifyMentionedUser(username, {
-                            ticket,
-                            editor: req.user.username,
-                            commentText: text
-                        }).catch(err => console.error(`[Comment] Error notifying mentioned user ${username}:`, err.message));
+                const [allUsers, dbMentionUsers, substitutedUsers] = await Promise.all([
+                    getUsers().catch(() => []),
+                    User.find({ username: { $in: targetMentions } }, { username: 1, groups: 1 }).lean(),
+                    User.find({ substitutedBy: { $in: targetMentions } }, { groups: 1, substitutedBy: 1 }).lean()
+                ]);
+
+                const groupsByUser = new Map();
+                for (const u of allUsers) {
+                    if (u && u.username) {
+                        groupsByUser.set(u.username.toLowerCase(), [...(u.groups || [])]);
                     }
+                }
+                for (const u of dbMentionUsers) {
+                    const key = (u.username || '').toLowerCase();
+                    if (!key) continue;
+                    const existing = groupsByUser.get(key) || [];
+                    for (const g of (u.groups || [])) {
+                        if (!existing.includes(g)) existing.push(g);
+                    }
+                    groupsByUser.set(key, existing);
+                }
+                for (const sub of substitutedUsers) {
+                    const subGroups = (sub.groups || []).filter(g => g !== 'Administration');
+                    for (const s of (sub.substitutedBy || [])) {
+                        const key = String(s).toLowerCase();
+                        if (!targetMentions.includes(key)) continue;
+                        const existing = groupsByUser.get(key) || [];
+                        for (const g of subGroups) {
+                            if (!existing.includes(g)) existing.push(g);
+                        }
+                        groupsByUser.set(key, existing);
+                    }
+                }
+
+                for (const username of targetMentions) {
+                    const targetGroups = groupsByUser.get(username) || [];
+                    if (!canReadTicket(ticket, { username, groups: targetGroups })) {
+                        continue;
+                    }
+                    notifyMentionedUser(username, {
+                        ticket,
+                        editor: req.user.username,
+                        commentText: text
+                    }).catch(err => console.error(`[Comment] Error notifying mentioned user ${username}:`, err.message));
                 }
             }
         }
@@ -1356,8 +1506,9 @@ router.get('/logs', verifyToken, async (req, res) => {
 
         // 1. Get Accessible Ticket IDs (filtered by type if provided)
         let ticketBaseQuery = {};
-        if (type) {
-            ticketBaseQuery.type = type;
+        const logTypeStr = asString(type);
+        if (logTypeStr) {
+            ticketBaseQuery.type = logTypeStr;
         }
 
         let finalTicketQuery;
@@ -1389,11 +1540,13 @@ router.get('/logs', verifyToken, async (req, res) => {
         // 2. Build Log Query
         let logQuery = { ticket: { $in: accessibleTicketIds } };
 
-        if (editor) {
+        const editorStr = asString(editor);
+        if (editorStr) {
+            const escapedEditor = escapeRegex(editorStr);
             try {
                 const { getUsers } = require('./auth');
                 const allUsers = await getUsers();
-                const searchRegex = new RegExp(editor, 'i');
+                const searchRegex = new RegExp(escapedEditor, 'i');
                 const matchedUsernames = allUsers
                     .filter(u => searchRegex.test(u.username) || searchRegex.test(u.displayName))
                     .map(u => u.username);
@@ -1404,18 +1557,28 @@ router.get('/logs', verifyToken, async (req, res) => {
                     logQuery.editor = '___NO_MATCH___';
                 }
             } catch (e) {
-                logQuery.editor = { $regex: editor, $options: 'i' };
+                logQuery.editor = { $regex: escapedEditor, $options: 'i' };
             }
         }
 
-        if (dateFrom || dateTo) {
-            logQuery.timestamp = {};
-            if (dateFrom) logQuery.timestamp.$gte = new Date(dateFrom);
-            if (dateTo) {
+        const logDateFromStr = asString(dateFrom);
+        const logDateToStr = asString(dateTo);
+        if (logDateFromStr || logDateToStr) {
+            const tsQuery = {};
+            if (logDateFromStr) {
+                const dFrom = new Date(logDateFromStr);
+                if (!isNaN(dFrom.getTime())) tsQuery.$gte = dFrom;
+            }
+            if (logDateToStr) {
                 // Set to end of day
-                const endDate = new Date(dateTo);
-                endDate.setHours(23, 59, 59, 999);
-                logQuery.timestamp.$lte = endDate;
+                const endDate = new Date(logDateToStr);
+                if (!isNaN(endDate.getTime())) {
+                    endDate.setHours(23, 59, 59, 999);
+                    tsQuery.$lte = endDate;
+                }
+            }
+            if (Object.keys(tsQuery).length > 0) {
+                logQuery.timestamp = tsQuery;
             }
         }
 
@@ -1727,7 +1890,7 @@ router.delete('/settings/subscriptions/:id', verifyToken, async (req, res) => {
 router.get('/caldav/availability', verifyToken, async (req, res) => {
     try {
         const { date } = req.query;
-        if (!date) {
+        if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
             return res.status(400).json({ message: 'Date parameter is required (YYYY-MM-DD)' });
         }
 
@@ -1736,7 +1899,7 @@ router.get('/caldav/availability', verifyToken, async (req, res) => {
         const allowedRooms = terminField?.rooms || null;
 
         const { getAllAvailability } = require('./caldav');
-        const availability = await getAllAvailability(date, allowedRooms);
+        const availability = await getAllAvailability(date, allowedRooms, null, req.user);
         res.json(availability);
     } catch (error) {
         console.error('[API] Error fetching CalDAV availability:', error.message || error);
@@ -1759,15 +1922,28 @@ router.get('/push/public-key', verifyToken, (req, res) => {
 router.post('/push/subscribe', verifyToken, async (req, res) => {
     try {
         const subscription = req.body;
+        if (!subscription || typeof subscription !== 'object' || Array.isArray(subscription)) {
+            return res.status(400).json({ message: 'Invalid push subscription' });
+        }
+        if (!isValidPushEndpoint(subscription.endpoint)) {
+            return res.status(400).json({ message: 'Invalid push subscription endpoint' });
+        }
+
+        const sanitizedSub = {
+            endpoint: subscription.endpoint,
+            ...(subscription.expirationTime !== undefined ? { expirationTime: subscription.expirationTime } : {}),
+            ...(subscription.keys && typeof subscription.keys === 'object' ? { keys: subscription.keys } : {})
+        };
+
         const PushSubscription = require('./models/pushSubscription');
 
-        // Check if subscription already exists (using endpoint as unique identifier)
-        const existing = await PushSubscription.findOne({ 'subscription.endpoint': subscription.endpoint });
+        // Check if subscription already exists (using exact string endpoint as unique identifier)
+        const existing = await PushSubscription.findOne({ 'subscription.endpoint': sanitizedSub.endpoint });
 
         if (existing) {
-            // If user changed or we just want to ensure it's up to date
+            // If user changed on the same browser endpoint or we want to ensure it's up to date
             existing.userId = req.user.username;
-            existing.subscription = subscription;
+            existing.subscription = sanitizedSub;
             await existing.save();
             console.log(`[API] Web Push subscription updated for ${req.user.username}`);
             return res.status(200).json({ message: 'Subscription updated' });
@@ -1775,7 +1951,7 @@ router.post('/push/subscribe', verifyToken, async (req, res) => {
 
         const newSub = new PushSubscription({
             userId: req.user.username,
-            subscription: subscription
+            subscription: sanitizedSub
         });
 
         await newSub.save();

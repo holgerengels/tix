@@ -77,12 +77,14 @@ import { format } from 'date-fns';
 import { useUsersStore } from '../stores/users';
 import { useTicketsStore } from '../stores/tickets';
 import { useAuthStore } from '../stores/auth';
+import { useWorkflowStore } from '../stores/workflow';
 import { toast } from '../composables/useToast';
-import { isClosedState } from '../composables/useTicketAccess';
+import { isClosedState, hasAccess } from '../composables/useTicketAccess';
 
 const usersStore = useUsersStore();
 const ticketsStore = useTicketsStore();
 const authStore = useAuthStore();
+const workflowStore = useWorkflowStore();
 
 const props = defineProps({
   ticket: { type: Object, required: true },
@@ -107,6 +109,15 @@ const selectedIndex = ref(0);
 
 const formatDate = (dateStr) => format(new Date(dateStr), 'dd.MM.yyyy HH:mm');
 
+const canUserReadTicket = (u) => {
+  const ticketConf = props.ticket?.type && workflowStore.config ? workflowStore.config[props.ticket.type] : null;
+  if (!ticketConf) return true;
+  const uName = (u.username || '').toLowerCase();
+  if (props.ticket.creator && props.ticket.creator.toLowerCase() === uName) return true;
+  if (props.ticket.assignee && props.ticket.assignee.toLowerCase() === uName) return true;
+  return hasAccess(ticketConf, 'read', u);
+};
+
 const filteredUsers = computed(() => {
   if (!showSuggestions.value) return [];
   const q = (mentionQuery.value || '').trim().toLowerCase();
@@ -116,6 +127,7 @@ const filteredUsers = computed(() => {
     .filter(u => {
       if (!u || !u.username) return false;
       if (currentUsername && u.username.toLowerCase() === currentUsername) return false;
+      if (!canUserReadTicket(u)) return false;
       if (!q) return true;
       const uName = u.username.toLowerCase();
       const dName = (u.displayName || '').toLowerCase();

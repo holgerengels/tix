@@ -356,7 +356,12 @@ describe('routes.js deduplicated getUsers() and workflow-backed availability', (
         expect(res.status).toBe(200);
         expect(res.body).toEqual({ 'Raum 101': [], 'Raum 202': [] });
         expect(mockWorkflow.getWorkflowForType).toHaveBeenCalledWith('Raumreservierung');
-        expect(mockCaldav.getAllAvailability).toHaveBeenCalledWith('2026-11-10', ['Raum 101', 'Raum 202']);
+        expect(mockCaldav.getAllAvailability).toHaveBeenCalledWith(
+            '2026-11-10',
+            ['Raum 101', 'Raum 202'],
+            null,
+            { username: 'lehrer1', groups: ['Lehrkräfte'] }
+        );
 
         const readRaumJson = readSpy.mock.calls.some(([p]) => String(p).endsWith('raumreservierung.json'));
         expect(readRaumJson).toBe(false);

@@ -260,4 +260,26 @@ describe('auth.getUsers & auth.getGroups in LDAP mode (devmode: false)', () => {
         expect(await auth.login('   ', 'secret')).toBeNull();
         expect(mockBind).not.toHaveBeenCalled();
     });
+
+    it('revalidates user existence and live LDAP groups on refreshAccessToken (H-04)', async () => {
+        setupLdapEntries([
+            {
+                sAMAccountName: 'Netz1',
+                givenName: 'Jens',
+                sn: 'Schreiber',
+                memberOf: ['CN=W_Lehrkräfte,OU=Groups,DC=domain,DC=local']
+            }
+        ]);
+
+        // Refresh token still claims old Administration group, but live LDAP only has Lehrkräfte
+        const staleRefresh = auth.generateRefreshToken('netz1', ['Administration', 'Lehrkräfte']);
+        const refreshed = await auth.refreshAccessToken(staleRefresh);
+        expect(refreshed).not.toBeNull();
+        expect(refreshed.user.groups).toEqual(['Lehrkräfte']);
+
+        // User removed from LDAP must be rejected on refresh
+        const removedRefresh = auth.generateRefreshToken('formeruser', ['Administration']);
+        const rejected = await auth.refreshAccessToken(removedRefresh);
+        expect(rejected).toBeNull();
+    });
 });

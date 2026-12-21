@@ -296,5 +296,180 @@ describe('Security and Authorization', () => {
             });
         expect(badSubRes.status).toBe(400);
     });
+
+    it('should only notify @mentioned users who have read access to the ticket (H-03)', async () => {
+        const { updateUserSettings } = require('../src/auth');
+        const { getTestNotifications, clearTestNotifications } = require('../src/publisher');
+
+        await updateUserSettings('hausmeister', { notificationUri: 'test:hausmeister@local' });
+        await updateUserSettings('vertretungsplaner', { notificationUri: 'test:vertretungsplaner@local' });
+        clearTestNotifications();
+
+        const today = new Date().toISOString().slice(0, 10);
+        const krmRes = await request(app)
+            .post('/api/tickets')
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({
+                type: 'Krankmeldung',
+                title: 'Krankmeldung Test',
+                dateFrom: today,
+                dateUntil: today,
+                who: 'Ich selbst'
+            });
+        expect(krmRes.status).toBe(201);
+
+        const commentRes = await request(app)
+            .post(`/api/tickets/${krmRes.body._id}/comments`)
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({ text: 'Bitte prüfen @hausmeister und @vertretungsplaner' });
+        expect(commentRes.status).toBe(201);
+
+        // Allow async notifyMentionedUser calls to settle
+        await new Promise(resolve => setTimeout(resolve, 100));
+
+        const notifs = getTestNotifications();
+        expect(notifs.some(n => n.targetUser === 'vertretungsplaner')).toBe(true);
+        expect(notifs.some(n => n.targetUser === 'hausmeister')).toBe(false);
+    });
+
+    it('should block NoSQL operators and regex special chars in query parameters (H-01)', async () => {
+        // Nested NoSQL operator in ?id[$ne]=x must not match anything (treated as non-string)
+        const idOpRes = await request(app)
+            .get('/api/tickets?id[$ne]=nonexistent')
+            .set('Authorization', `Bearer ${tokens.stundenplaner}`);
+        expect(idOpRes.status).toBe(200);
+
+        // Regex metacharacters in creator/status/editor must not throw 500 or cause ReDoS
+        const regexRes = await request(app)
+            .get('/api/tickets?creator=(a+)+$&status=[invalid.*')
+            .set('Authorization', `Bearer ${tokens.stundenplaner}`);
+        expect(regexRes.status).toBe(200);
+
+        const logsRegexRes = await request(app)
+            .get('/api/logs?editor=(a+)+$&type[$ne]=x')
+            .set('Authorization', `Bearer ${tokens.stundenplaner}`);
+        expect(logsRegexRes.status).toBe(200);
+
+        // Invalid date format on CalDAV availability must return 400
+        const badDateRes = await request(app)
+            .get('/api/caldav/availability?date[$ne]=2026-01-01')
+            .set('Authorization', `Bearer ${tokens.lehrer1}`);
+        expect(badDateRes.status).toBe(400);
+    });
+
+    it('should harden attachment download headers and validate fileId (H-02)', async () => {
+        // Invalid ObjectId must return 400 instead of 500
+        const badIdRes = await request(app)
+            .get('/api/attachments/not-an-object-id')
+            .set('Authorization', `Bearer ${tokens.stundenplaner}`);
+        expect(badIdRes.status).toBe(400);
+
+        // Dangerous HTML/SVG content-type must be downgraded to application/octet-stream with nosniff
+        const htmlUpload = await request(app)
+            .post('/api/attachments')
+            .set('Authorization', `Bearer ${tokens.stundenplaner}`)
+            .set('x-filename', encodeURIComponent('evil.html'))
+            .set('x-content-type', 'text/html')
+            .set('content-length', '25')
+            .send('<script>alert(1)</script>');
+        expect(htmlUpload.status).toBe(201);
+        expect(htmlUpload.body.contentType).toBe('application/octet-stream');
+
+        const dlRes = await request(app)
+            .get(`/api/attachments/${htmlUpload.body.fileId}`)
+            .set('Authorization', `Bearer ${tokens.stundenplaner}`);
+        expect(dlRes.status).toBe(200);
+        expect(dlRes.headers['x-content-type-options']).toBe('nosniff');
+        expect(dlRes.headers['content-type']).toContain('application/octet-stream');
+    });
+
+    it('should enforce access controls on config/reload, DELETE /star, and push/subscribe SSRF (H-03)', async () => {
+        // 1. POST /api/config/reload requires Administration
+        const reloadDenied = await request(app)
+            .post('/api/config/reload')
+            .set('Authorization', `Bearer ${tokens.lehrer1}`);
+        expect(reloadDenied.status).toBe(403);
+
+        const reloadOk = await request(app)
+            .post('/api/config/reload')
+            .set('Authorization', `Bearer ${tokens.admin}`);
+        expect(reloadOk.status).toBe(200);
+
+        // 2. DELETE /api/tickets/:id/star must not leak starredBy to unauthorized users
+        const unstarDenied = await request(app)
+            .delete(`/api/tickets/${ticketId}/star`)
+            .set('Authorization', `Bearer ${tokens.hausmeister}`);
+        expect(unstarDenied.status).toBe(403);
+        expect(unstarDenied.body.starredBy).toBeUndefined();
+
+        // 3. POST /api/push/subscribe must block internal/non-HTTPS endpoints and NoSQL operators
+        for (const badEndpoint of [
+            'http://fcm.googleapis.com/fcm/send/abc',
+            'https://localhost/internal',
+            'https://127.0.0.1/admin',
+            'https://192.168.1.10/secret',
+            'https://10.0.0.5/internal',
+            'https://printer.local/hook',
+            { $ne: null }
+        ]) {
+            const subRes = await request(app)
+                .post('/api/push/subscribe')
+                .set('Authorization', `Bearer ${tokens.lehrer1}`)
+                .send({ endpoint: badEndpoint, keys: { p256dh: 'k', auth: 'a' } });
+            expect(subRes.status).toBe(400);
+        }
+
+        // Valid external HTTPS push endpoint is accepted
+        const okSub = await request(app)
+            .post('/api/push/subscribe')
+            .set('Authorization', `Bearer ${tokens.lehrer1}`)
+            .send({ endpoint: 'https://fcm.googleapis.com/fcm/send/test-endpoint-1', keys: { p256dh: 'k', auth: 'a' } });
+        expect([200, 201]).toContain(okSub.status);
+    });
+
+    it('should cap /api/extend session lifetime and enforce rate limiting (H-04)', async () => {
+        const jwt = require('jsonwebtoken');
+        const { _testSecrets } = require('../src/auth');
+        const { createRateLimiter } = require('../src/utils/rateLimit');
+
+        // Token whose sessionStart is older than 12 hours must be rejected by /api/extend
+        const staleStart = Math.floor(Date.now() / 1000) - (13 * 60 * 60);
+        const staleToken = jwt.sign(
+            { username: 'lehrer1', groups: ['Lehrkräfte'], sessionStart: staleStart },
+            _testSecrets.SECRET_KEY,
+            { algorithm: 'HS256', expiresIn: '1h' }
+        );
+        const extendRes = await request(app)
+            .post('/api/extend')
+            .set('Authorization', `Bearer ${staleToken}`);
+        expect(extendRes.status).toBe(401);
+
+        // Rate limiter blocks after max attempts when enabled
+        const origEnv = process.env.ENABLE_RATE_LIMIT;
+        process.env.ENABLE_RATE_LIMIT = 'true';
+        try {
+            const limiter = createRateLimiter({ windowMs: 60_000, max: 2 });
+            const req = { ip: '1.2.3.4', body: {} };
+            const makeRes = () => ({
+                statusCode: 200,
+                headers: {},
+                set(k, v) { this.headers[k] = v; },
+                status(c) { this.statusCode = c; return this; },
+                json(b) { this.body = b; return this; }
+            });
+            const next = jest.fn();
+            limiter(req, makeRes(), next);
+            limiter(req, makeRes(), next);
+            expect(next).toHaveBeenCalledTimes(2);
+
+            const blockedRes = makeRes();
+            limiter(req, blockedRes, next);
+            expect(blockedRes.statusCode).toBe(429);
+            expect(blockedRes.headers['Retry-After']).toBeDefined();
+        } finally {
+            if (origEnv === undefined) delete process.env.ENABLE_RATE_LIMIT;
+            else process.env.ENABLE_RATE_LIMIT = origEnv;
+        }
+    });
 });
 

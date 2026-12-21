@@ -205,4 +205,53 @@ describe('TicketComments.vue', () => {
     // Textarea value should be updated with mention
     expect(textarea.element.value).toBe('Hallo @col1 ');
   });
+
+  it('only suggests users who have read access to the ticket when workflow config is loaded', async () => {
+    const { useWorkflowStore } = await import('../stores/workflow');
+    const workflowStore = useWorkflowStore();
+    workflowStore.config = {
+      Krankmeldung: {
+        access: [
+          { name: 'read', groups: ['@creator', 'Schulleitung', 'Vertretungsplanung'] }
+        ]
+      }
+    };
+
+    axios.get.mockResolvedValueOnce({ data: [] });
+    axios.get.mockResolvedValueOnce({
+      data: [
+        { username: 'lehrer1', displayName: 'Creator Teacher', groups: ['Lehrkräfte'] },
+        { username: 'lehrer2', displayName: 'Other Teacher', groups: ['Lehrkräfte'] },
+        { username: 'hausmeister', displayName: 'Haus Meister', groups: ['Hausmeister'] },
+        { username: 'vertretungsplaner', displayName: 'Planer', groups: ['Vertretungsplanung'] },
+        { username: 'admin', displayName: 'Admin User', groups: ['Administration'] }
+      ]
+    });
+
+    const wrapper = mount(TicketComments, {
+      props: {
+        ticket: { _id: 'krm1', type: 'Krankmeldung', creator: 'lehrer1', state: 'offen.neu' }
+      },
+      global: { stubs: globalStubs }
+    });
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('.empty').exists()).toBe(true);
+    });
+
+    const textarea = wrapper.find('textarea');
+    await textarea.setValue('@');
+    await textarea.trigger('input');
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('.mention-suggestions').exists()).toBe(true);
+    });
+
+    const usernames = wrapper.findAll('.mention-username').map(el => el.text());
+    expect(usernames).toContain('@lehrer1');
+    expect(usernames).toContain('@vertretungsplaner');
+    expect(usernames).toContain('@admin');
+    expect(usernames).not.toContain('@lehrer2');
+    expect(usernames).not.toContain('@hausmeister');
+  });
 });

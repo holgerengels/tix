@@ -361,7 +361,7 @@ function findMatchingCalendar(calendars, calendarName) {
  * Fetches availability for all calendars on a specific date.
  * Returns: { "Raum 101": [{ start: '0900', end: '1000', status: 'occupied' }, ...], ... }
  */
-async function getAllAvailability(dateStr, allowedRooms = null, ownerEmail = null) {
+async function getAllAvailability(dateStr, allowedRooms = null, ownerEmail = null, requestingUser = null) {
     const calSettings = getCaldavSettings();
     const targetOwner = ownerEmail || (calSettings ? calSettings.roomUser : 'raeume@valckenburgschule.de');
 
@@ -402,12 +402,18 @@ async function getAllAvailability(dateStr, allowedRooms = null, ownerEmail = nul
                     );
 
                     if (!alreadyPresent) {
-                        availability[roomName].push({
+                        const { canReadTicket } = require('./workflow');
+                        const canSeeDetails = !requestingUser || canReadTicket(t, requestingUser);
+                        availability[roomName].push(canSeeDetails ? {
                             start: cleanStart,
                             end: cleanEnd,
                             status: 'occupied',
                             ticketId: cleanTicketId,
                             summary: t.title || 'Reservierung'
+                        } : {
+                            start: cleanStart,
+                            end: cleanEnd,
+                            status: 'occupied'
                         });
                     }
                 }

@@ -49,7 +49,7 @@ async function createSubTicket(parentTicket, type, data, creator = 'system') {
         const counter = await Counter.findByIdAndUpdate(
             wf.abbreviation,
             { $inc: { seq: 1 } },
-            { new: true, upsert: true }
+            { returnDocument: 'after', upsert: true }
         );
         ticketData.id = `${wf.abbreviation}-${counter.seq}`;
     }

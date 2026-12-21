@@ -2,34 +2,116 @@ const express = require('express');
 const router = express.Router();
 const mongoose = require('mongoose');
 const { GridFSBucket, ObjectId } = require('mongodb');
+const { Transform } = require('stream');
 const { verifyToken } = require('./auth');
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
+const UNSAFE_CONTENT_TYPES = new Set([
+    'text/html',
+    'application/xhtml+xml',
+    'image/svg+xml',
+    'text/javascript',
+    'application/javascript',
+    'application/x-javascript',
+    'text/xml',
+    'application/xml'
+]);
 
 let bucket;
 mongoose.connection.on('open', () => {
     bucket = new GridFSBucket(mongoose.connection.db, { bucketName: 'attachments' });
 });
 
+function getBucket() {
+    if (!bucket && mongoose.connection.db) {
+        bucket = new GridFSBucket(mongoose.connection.db, { bucketName: 'attachments' });
+    }
+    return bucket;
+}
+
+function sanitizeFilename(rawHeader) {
+    let decoded = 'unnamed';
+    if (typeof rawHeader === 'string' && rawHeader.trim()) {
+        try {
+            decoded = decodeURIComponent(rawHeader);
+        } catch (_) {
+            decoded = rawHeader;
+        }
+    }
+    const cleaned = decoded.replace(/[\r\n\0/\\]/g, '_').trim();
+    return cleaned || 'unnamed';
+}
+
+function safeDownloadContentType(rawType) {
+    if (typeof rawType !== 'string' || !rawType.trim()) {
+        return 'application/octet-stream';
+    }
+    const mime = rawType.split(';')[0].trim().toLowerCase();
+    if (!mime || UNSAFE_CONTENT_TYPES.has(mime)) {
+        return 'application/octet-stream';
+    }
+    return mime;
+}
+
 // Upload: Raw body stream → GridFS (no ticket required)
 router.post('/attachments', verifyToken, async (req, res) => {
     try {
-        const filename = decodeURIComponent(req.headers['x-filename'] || 'unnamed');
-        const contentType = req.headers['x-content-type'] || 'application/octet-stream';
+        const activeBucket = getBucket();
+        if (!activeBucket) {
+            return res.status(503).json({ message: 'Attachment storage not available' });
+        }
+
+        const filename = sanitizeFilename(req.headers['x-filename']);
+        const contentType = safeDownloadContentType(req.headers['x-content-type']);
         const contentLength = parseInt(req.headers['content-length'] || '0', 10);
 
         if (contentLength > MAX_FILE_SIZE) {
             return res.status(413).json({ message: `File too large (max ${MAX_FILE_SIZE / 1024 / 1024} MB)` });
         }
 
-        const uploadStream = bucket.openUploadStream(filename, {
-            contentType,
-            metadata: { uploadedBy: req.user.username }
+        const uploadStream = activeBucket.openUploadStream(filename, {
+            metadata: { uploadedBy: req.user.username, contentType }
         });
 
-        req.pipe(uploadStream);
+        // Enforce MAX_FILE_SIZE on the actual stream (cannot be bypassed via chunked encoding)
+        let receivedBytes = 0;
+        let abortedForSize = false;
+        const abortUpload = () => {
+            if (typeof uploadStream.abort === 'function') {
+                uploadStream.abort().catch(() => {});
+            } else {
+                uploadStream.destroy();
+            }
+        };
+
+        const sizeGuard = new Transform({
+            transform(chunk, encoding, callback) {
+                receivedBytes += chunk.length;
+                if (receivedBytes > MAX_FILE_SIZE) {
+                    abortedForSize = true;
+                    req.unpipe(sizeGuard);
+                    sizeGuard.unpipe(uploadStream);
+                    abortUpload();
+                    if (!res.headersSent) {
+                        res.status(413).json({ message: `File too large (max ${MAX_FILE_SIZE / 1024 / 1024} MB)` });
+                    }
+                    req.resume(); // Drain remaining request bytes cleanly
+                    return callback();
+                }
+                callback(null, chunk);
+            }
+        });
+
+        req.on('aborted', () => {
+            if (!uploadStream.writableFinished) {
+                abortUpload();
+            }
+        });
+
+        req.pipe(sizeGuard).pipe(uploadStream);
 
         uploadStream.on('finish', () => {
+            if (abortedForSize || res.headersSent) return;
             res.status(201).json({
                 fileId: uploadStream.id.toString(),
                 filename,
@@ -41,22 +123,35 @@ router.post('/attachments', verifyToken, async (req, res) => {
         });
 
         uploadStream.on('error', (err) => {
+            if (abortedForSize || err.message === 'FILE_TOO_LARGE') return;
             console.error('GridFS upload error:', err);
-            res.status(500).json({ error: err.message });
+            if (!res.headersSent) {
+                res.status(500).json({ message: 'Attachment upload failed' });
+            }
         });
     } catch (err) {
         console.error('Attachment upload error:', err);
-        res.status(500).json({ error: err.message });
+        if (!res.headersSent) {
+            res.status(500).json({ message: 'Attachment upload failed' });
+        }
     }
 });
 
 // Download: GridFS → Response stream
 router.get('/attachments/:fileId', verifyToken, async (req, res) => {
     try {
+        const activeBucket = getBucket();
+        if (!activeBucket) {
+            return res.status(503).json({ message: 'Attachment storage not available' });
+        }
+
         const fileId = req.params.fileId;
+        if (!ObjectId.isValid(fileId)) {
+            return res.status(400).json({ message: 'Invalid file ID' });
+        }
         const fileObjectId = new ObjectId(fileId);
 
-        const files = await bucket.find({ _id: fileObjectId }).toArray();
+        const files = await activeBucket.find({ _id: fileObjectId }).toArray();
         if (!files || files.length === 0) {
             return res.status(404).json({ message: 'File not found' });
         }
@@ -83,33 +178,42 @@ router.get('/attachments/:fileId', verifyToken, async (req, res) => {
             return res.status(403).json({ message: 'Not authorized to access this attachment' });
         }
 
-        res.set('Content-Type', file.contentType || 'application/octet-stream');
+        res.set('Content-Type', safeDownloadContentType(file.metadata?.contentType || file.contentType));
+        res.set('X-Content-Type-Options', 'nosniff');
         res.set('Content-Disposition', `attachment; filename="${encodeURIComponent(file.filename)}"`);
         res.set('Content-Length', file.length);
 
-        const downloadStream = bucket.openDownloadStream(fileObjectId);
+        const downloadStream = activeBucket.openDownloadStream(fileObjectId);
         downloadStream.pipe(res);
 
         downloadStream.on('error', (err) => {
             console.error('GridFS download error:', err);
             if (!res.headersSent) {
-                res.status(500).json({ error: err.message });
+                res.status(500).json({ message: 'Attachment download failed' });
             }
         });
     } catch (err) {
         console.error('Attachment download error:', err);
-        res.status(500).json({ error: err.message });
+        res.status(500).json({ message: 'Attachment download failed' });
     }
 });
 
 // Delete: GridFS file
 router.delete('/attachments/:fileId', verifyToken, async (req, res) => {
     try {
+        const activeBucket = getBucket();
+        if (!activeBucket) {
+            return res.status(503).json({ message: 'Attachment storage not available' });
+        }
+
         const fileId = req.params.fileId;
+        if (!ObjectId.isValid(fileId)) {
+            return res.status(400).json({ message: 'Invalid file ID' });
+        }
         const fileObjectId = new ObjectId(fileId);
 
         // Check file exists
-        const files = await bucket.find({ _id: fileObjectId }).toArray();
+        const files = await activeBucket.find({ _id: fileObjectId }).toArray();
         if (!files || files.length === 0) {
             return res.status(404).json({ message: 'File not found' });
         }
@@ -127,7 +231,7 @@ router.delete('/attachments/:fileId', verifyToken, async (req, res) => {
         }
 
         // Remove from GridFS
-        await bucket.delete(fileObjectId);
+        await activeBucket.delete(fileObjectId);
 
         // Remove from ticket if associated
         if (ticket) {
@@ -140,7 +244,7 @@ router.delete('/attachments/:fileId', verifyToken, async (req, res) => {
         res.json({ message: 'Attachment deleted' });
     } catch (err) {
         console.error('Attachment delete error:', err);
-        res.status(500).json({ error: err.message });
+        res.status(500).json({ message: 'Attachment deletion failed' });
     }
 });
 
