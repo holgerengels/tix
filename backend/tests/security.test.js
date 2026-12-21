@@ -878,7 +878,6 @@ describe('Security and Authorization', () => {
         expect(parsed[1].end).toBe('20260507');
 
         // N9: DB collision check must NOT silently skip due to CastError when excludeTicketId is "RES-12"
-        const getCalSpy = jest.spyOn(caldav, 'getCalendars');
         await Ticket.create({
             id: 'RES-11',
             type: 'Raumreservierung',
@@ -889,8 +888,18 @@ describe('Security and Authorization', () => {
             termin: { room: 'Raum 318 (Konferenz)', start: '10:00', end: '11:00' }
         });
 
-        // Mock axios/CalDAV HTTP via internal client by mocking getCalendars? No: checkRoomAvailability calls internal getCalendars,
-        // so spy on axios to return an empty multistatus XML for CalDAV and test the real MongoDB overlap check!
+        const fs = require('fs');
+        const origExistsSync = fs.existsSync.bind(fs);
+        const origReadFileSync = fs.readFileSync.bind(fs);
+        const existsSpy = jest.spyOn(fs, 'existsSync').mockImplementation((p) => (
+            String(p).endsWith('settings.json') ? true : origExistsSync(p)
+        ));
+        const readSpy = jest.spyOn(fs, 'readFileSync').mockImplementation((p, enc) => (
+            String(p).endsWith('settings.json')
+                ? JSON.stringify({ calendar: { server: 'https://caldav.example.local/SOGo/dav/', login: 'u', password: 'p' } })
+                : origReadFileSync(p, enc)
+        ));
+
         const axios = require('axios');
         const createSpy = jest.spyOn(axios, 'create').mockReturnValue({
             defaults: { baseURL: 'https://caldav.example.local' },
@@ -923,7 +932,8 @@ describe('Security and Authorization', () => {
             expect(availableSelf).toBe(true);
         } finally {
             createSpy.mockRestore();
-            getCalSpy.mockRestore();
+            existsSpy.mockRestore();
+            readSpy.mockRestore();
         }
     });
 
