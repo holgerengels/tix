@@ -20,7 +20,7 @@
         "ldapjs": "^3.0.7",
         "mongoose": "^9.13.6",
         "node-cron": "^4.6.2",
-        "nodemailer": "^10.6.10",
+        "nodemailer": "^11.1.0",
         "otpauth": "^9.6.0",
         "sanitize-html": "^2.19.0",
         "tough-cookie": "^6.1.1",
