@@ -1,5 +1,5 @@
 <template>
-  <div class="edit-ticket-view" :class="{ 'is-mobile': ui.isMobile }">
+  <div class="edit-ticket-view" :class="{ 'is-mobile': ui.isMobile, 'is-narrow': ui.isNarrow }">
     <div class="header">
         <wa-button variant="text" size="small" appearance="outlined" @click="ui.toggleSidebar()">
             <wa-icon name="list" style="font-size: 1.5rem;"></wa-icon>
@@ -8,7 +8,7 @@
             <wa-icon name="arrow-left"></wa-icon>
         </wa-button>
         <h2>Ticket editieren</h2>
-        <p>(Korrektur fehlerhafter Eingaben / fehlgeleiteter Tickets)</p>
+        <p class="edit-hint">(Korrektur fehlerhafter Eingaben / fehlgeleiteter Tickets)</p>
         <wa-button v-if="ticket" variant="neutral" size="small" appearance="outlined" @click="showLogDrawer = true" style="margin-left: auto;">
              <wa-icon slot="start" name="clock-history"></wa-icon> Protokoll
         </wa-button>
@@ -23,18 +23,20 @@
     </div>
 
     <wa-card v-else-if="ticket" class="ticket-card" with-header with-footer with-footer-actions>
-        <div slot="header" style="display: flex; flex-direction: column; width: 100%; gap: 0.5rem;">
-            <div style="display: flex; justify-content: space-between; align-items: flex-start; width: 100%;">
-                <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 1ch;">
+        <div slot="header" class="card-header-content">
+            <div class="card-header-top">
+                <div class="card-title-group">
                     <wa-tag v-if="ticket.parentTicket" variant="brand" size="small" style="cursor: pointer;" @click="router.push(`/tickets/${encodeURIComponent(ticket.parentTicket)}/view`)">
                         ⮤ {{ ticket.parentTicket }}
                     </wa-tag>
                     
-                    <h3 style="margin: 0; display: inline-flex; align-items: center; gap: 1ch;">
-                        <wa-tag :variant="getStatusColor(ticket)" size="small">
-                            {{ getStatusLabel(ticket) }}
-                        </wa-tag>
-                        <span>{{ ticket.id }} {{ ticket.title }}</span>
+                    <h3 class="card-title-heading">
+                        <span class="status-badge-wrap">
+                            <wa-tag :variant="getStatusColor(ticket)" size="small">
+                                {{ getStatusLabel(ticket) }}
+                            </wa-tag>
+                        </span>
+                        <span class="card-title-text">{{ ticket.id }} {{ ticket.title }}</span>
                     </h3>
                     
                     <template v-if="ticket.subTickets && ticket.subTickets.length > 0">
@@ -45,7 +47,7 @@
                     <RelatedTicketTags :tickets="ticket.relatedTickets" />
                 </div>
 
-                <wa-dropdown v-if="allowedSubticketTypes.length > 0">
+                <wa-dropdown v-if="allowedSubticketTypes.length > 0" class="subticket-dropdown">
                     <wa-button slot="trigger" size="small" variant="neutral" appearance="outlined">
                         Subticket erstellen <wa-icon name="chevron-down" style="margin-left: 0.5rem;"></wa-icon>
                     </wa-button>
@@ -55,7 +57,7 @@
                 </wa-dropdown>
             </div>
             
-            <div style="display: flex; align-items: center; justify-content: space-between;">
+            <div class="card-header-meta">
                 <div><strong>{{ usersStore.getDisplayName(ticket.creator) }}</strong> {{ formatDate(ticket.created) }}</div>
             </div>
         </div>
@@ -265,12 +267,63 @@ onMounted(fetchData);
 .header {
     display: flex;
     align-items: center;
-    gap: 1rem;
+    flex-wrap: wrap;
+    gap: 0.75rem;
     margin: 1rem;
     flex-shrink: 0;
 }
 .header h2 {
     margin: 0;
+    white-space: nowrap;
+}
+.edit-hint {
+    margin: 0;
+    font-size: 0.9rem;
+    color: var(--wa-color-neutral-35);
+}
+.card-header-content {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    gap: 0.5rem;
+}
+.card-header-top {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0.5rem 1rem;
+    width: 100%;
+}
+.card-title-group {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.4rem 1ch;
+    flex: 1 1 220px;
+    min-width: 0;
+}
+.card-title-heading {
+    margin: 0;
+    display: block;
+    line-height: 1.4;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.status-badge-wrap {
+    display: inline-flex;
+    align-items: center;
+    vertical-align: middle;
+    margin-right: 0.6ch;
+}
+.card-title-text {
+    vertical-align: middle;
+}
+.card-header-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.9rem;
 }
 .ticket-card {
     height: calc(100% - 70px);
@@ -294,13 +347,14 @@ onMounted(fetchData);
     display: contents;
 }
 .ticket-card::part(footer) {
+    flex-wrap: wrap;
     justify-content: end;
-    gap: 1rem;
+    gap: 0.5rem 0.75rem;
 }
 .dynamic-form {
     height: 100%;
     flex: 2;
-    min-width: 300px; 
+    min-width: 0; 
     overflow-y: auto;
     padding-right: 0.5rem;
 }
@@ -337,8 +391,13 @@ onMounted(fetchData);
     overflow-y: visible;
     height: auto;
 }
-.is-mobile .header h2 {
-    font-size: 1.2rem;
+.is-mobile wa-card {
+    border-radius: 0;
+}
+.is-mobile .edit-hint {
+    order: 10;
+    flex-basis: 100%;
+    font-size: 0.8rem;
 }
 .is-narrow .ticket-card h3 {
     font-size: 1rem !important;

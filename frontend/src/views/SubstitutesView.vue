@@ -285,5 +285,6 @@ onMounted(() => {
 }
 .is-mobile .form-row {
     flex-direction: column;
+    align-items: stretch;
 }
 </style>

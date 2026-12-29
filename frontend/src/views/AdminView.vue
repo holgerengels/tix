@@ -580,11 +580,15 @@ onMounted(async () => {
     overflow-wrap: anywhere;
 }
 
+/* Wrap long titles so the badges behind them stay visible */
 .is-mobile .ticket-table td.title-cell > span {
     display: block;
     max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
+}
+
+.is-mobile .ticket-table .badge-pill {
+    display: inline-block;
     white-space: nowrap;
 }
 

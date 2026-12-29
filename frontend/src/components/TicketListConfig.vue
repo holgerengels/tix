@@ -727,4 +727,27 @@ defineExpose({ toggleSort });
     border-color: var(--wa-color-brand-70);
     font-weight: bold;
 }
+
+/* Phones: one filter per row, controls shrink with the screen */
+@media (max-width: 600px) {
+    .view-config-container {
+        padding: 0 1rem 1rem 1rem;
+    }
+    .filters {
+        gap: 0.75rem;
+    }
+    .filter-group {
+        width: 100%;
+    }
+    .filter-group label {
+        width: 5.5rem;
+        flex-shrink: 0;
+    }
+    .filter-group wa-select,
+    .filter-group wa-input,
+    .filter-group .multi-select-wrapper {
+        flex: 1;
+        min-width: 0;
+    }
+}
 </style>

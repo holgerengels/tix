@@ -1,15 +1,14 @@
 <template>
   <div class="login-overlay">
     <wa-card class="login-card">
-      <h2 slot="header">Anmeldung erforderlich</h2>
-      <form @submit.prevent="handleLogin">
+      <h2 slot="header" class="login-title">Anmeldung erforderlich</h2>
+      <form class="login-form" @submit.prevent="handleLogin">
         <wa-input 
             label="Anmeldename" 
             v-model="username" 
             required
             autofocus
         ></wa-input>
-        <br />
         <wa-input 
             label="Passwort" 
             type="password" 
@@ -17,10 +16,9 @@
             password-toggle 
             required
         ></wa-input>
-        <br />
-        <wa-button type="submit" variant="primary" :loading="loading">Login</wa-button>
+        <wa-button class="login-submit" type="submit" variant="primary" :loading="loading">Login</wa-button>
       </form>
-      <wa-callout v-if="error" variant="danger">
+      <wa-callout v-if="error" variant="danger" class="login-error">
         <wa-icon slot="icon" name="exclamation-octagon"></wa-icon>
         {{ error }}
       </wa-callout>
@@ -78,19 +76,52 @@ const handleLogin = async () => {
 <style scoped>
 .login-overlay {
     position: fixed;
-    top: 0;
-    left: 0;
-    width: 100vw;
+    inset: 0;
+    width: 100%;
     height: 100vh;
-    background-color: rgba(0, 0, 0, 0.5); /* Semi-transparent backdrop */
+    height: 100dvh;
+    padding: 1rem;
+    box-sizing: border-box;
+    background-color: rgba(0, 0, 0, 0.5);
     backdrop-filter: blur(5px);
     display: flex;
     justify-content: center;
     align-items: center;
-    z-index: 1000; /* Ensure on top */
+    overflow-y: auto;
+    z-index: 1000;
 }
 .login-card {
-    width: 400px;
+    width: 100%;
+    max-width: 380px;
+    box-sizing: border-box;
     box-shadow: 0 4px 20px rgba(0,0,0,0.2);
+}
+.login-title {
+    margin: 0;
+    font-size: clamp(1.1rem, 4.5vw, 1.3rem);
+    font-weight: 600;
+    line-height: 1.3;
+}
+.login-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.875rem;
+}
+.login-submit {
+    margin-top: 0.25rem;
+}
+.login-error {
+    margin-top: 1rem;
+}
+@media (max-width: 420px) {
+    .login-overlay {
+        padding: 0.75rem;
+    }
+    .login-card {
+        --spacing: 1rem;
+    }
+    .login-submit {
+        width: 100%;
+    }
 }
 </style>

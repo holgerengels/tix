@@ -4,7 +4,7 @@
         <wa-button variant="text" size="small" appearance="outlined" @click="ui.toggleSidebar()">
             <wa-icon name="list" style="font-size: 1.5rem;"></wa-icon>
         </wa-button>
-        <h2 style="display: flex; align-items: center; gap: 1ch;">
+        <h2 style="display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem 1ch;">
             {{ reopenOf ? 'Ticket wiedereröffnen' : 'Neues Ticket' }}
             <wa-tag v-if="parentTicket" variant="brand" size="small">⮤ {{ parentTicket }}</wa-tag>
             <wa-tag v-if="reopenOf" variant="neutral" size="small">↶ Fortsetzung von {{ reopenOf }}</wa-tag>
@@ -361,20 +361,21 @@ onBeforeRouteLeave(async (to, from, next) => {
     min-height: 0;
 }
 .ticket-card::part(footer) {
+    flex-wrap: wrap;
     justify-content: end;
-    gap: 1rem;
+    gap: 0.5rem 0.75rem;
 }
 .dynamic-form {
     height: 100%;
     flex: 2;
-    min-width: 300px; 
+    min-width: 0; 
     overflow-y: auto;
     padding-right: 0.5rem;
 }
 .workflow-info-sidebar {
     height: 100%;
     flex: 1;
-    min-width: 300px;
+    min-width: 0;
     border-left: 1px solid var(--wa-color-neutral-70);
     padding-left: 2rem;
     display: flex;

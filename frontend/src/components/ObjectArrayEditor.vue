@@ -39,17 +39,22 @@
           <div class="drag-handle-spacer" v-else-if="showDragHandles && row.isSkeleton"></div>
 
           <!-- Sub Fields -->
-          <div
-            v-for="subField in visibleSubFields"
-            :key="subField.name"
-            class="row-cell"
-          >
-            <FormField
-              :field="subField.fieldNoLabel"
-              :context="context"
-              :modelValue="(row.value || {})[subField.name]"
-              @update:modelValue="updateSubField(index, subField.name, $event)"
-            />
+          <div class="row-fields">
+            <div
+              v-for="subField in visibleSubFields"
+              :key="subField.name"
+              class="row-cell"
+            >
+              <span class="cell-label">{{ subField.label || subField.name }}</span>
+              <div class="cell-control">
+                <FormField
+                  :field="subField.fieldNoLabel"
+                  :context="context"
+                  :modelValue="(row.value || {})[subField.name]"
+                  @update:modelValue="updateSubField(index, subField.name, $event)"
+                />
+              </div>
+            </div>
           </div>
 
           <!-- Delete Button -->
@@ -241,7 +246,9 @@ const emitUpdate = () => {
     display: flex;
     flex-direction: column;
     gap: 0.25rem;
-    contain: layout style;
+    width: 100%;
+    box-sizing: border-box;
+    container-type: inline-size;
 }
 
 .label {
@@ -280,14 +287,14 @@ const emitUpdate = () => {
 }
 
 .header-action-spacer {
-    width: 2rem;
+    width: 2.25rem;
     flex-shrink: 0;
 }
 
 .object-array-list {
     display: flex;
     flex-direction: column;
-    gap: 0.25rem;
+    gap: 0.35rem;
     width: 100%;
     contain: layout style;
 }
@@ -296,13 +303,13 @@ const emitUpdate = () => {
     display: flex;
     align-items: center;
     gap: 0rem;
-    height: 2.5rem;
+    min-height: 2.5rem;
     border: 1px solid transparent;
     border-radius: var(--wa-border-radius-medium);
     flex-shrink: 0;
     min-width: 0;
     content-visibility: auto;
-    contain-intrinsic-size: auto 100% auto 2.5rem;
+    contain-intrinsic-size: auto 100% auto 2.6rem;
 }
 
 .object-row:hover {
@@ -327,15 +334,36 @@ const emitUpdate = () => {
     cursor: grabbing;
 }
 
-.drag-handle-spacer, .action-spacer {
+.drag-handle-spacer {
     width: 2rem;
     flex-shrink: 0;
+}
+
+.action-spacer {
+    width: 2.25rem;
+    flex-shrink: 0;
+}
+
+.row-fields {
+    display: flex;
+    align-items: center;
+    flex: 1;
+    min-width: 0;
 }
 
 .row-cell {
     flex: 1;
     min-width: 0;
     padding: 0 0.25rem;
+}
+
+.cell-label {
+    display: none;
+}
+
+.cell-control {
+    width: 100%;
+    min-width: 0;
 }
 
 /* Override FormField margin inside rows to tighten layout */
@@ -351,9 +379,167 @@ const emitUpdate = () => {
 .delete-btn {
     color: var(--wa-color-neutral-40);
     flex-shrink: 0;
+    width: 2.25rem;
+}
+
+.delete-btn::part(base) {
+    padding: 0 0.35rem;
 }
 
 .delete-btn:hover {
     color: var(--wa-color-danger-30);
+}
+
+/* Responsive multi-line card layout when editor container or viewport is narrow */
+@container (max-width: 560px) {
+    .table-header {
+        display: none;
+    }
+
+    .object-array-list {
+        gap: 0.5rem;
+    }
+
+    .object-row {
+        min-height: 0;
+        height: auto;
+        align-items: flex-start;
+        padding: 0.5rem;
+        gap: 0.25rem;
+        background-color: var(--wa-color-neutral-95, #f8f9fa);
+        border: 1px solid var(--wa-color-neutral-80, #e5e7eb);
+        content-visibility: visible;
+        contain-intrinsic-size: none;
+    }
+
+    .object-row.is-skeleton {
+        background-color: transparent;
+        border-style: dashed;
+    }
+
+    .drag-handle,
+    .drag-handle-spacer {
+        width: 1.25rem;
+    }
+
+    .drag-handle {
+        padding-top: 0.45rem;
+        justify-content: center;
+    }
+
+    .delete-btn,
+    .action-spacer {
+        width: 1.75rem;
+    }
+
+    .delete-btn::part(base) {
+        padding: 0 0.2rem;
+    }
+
+    .row-fields {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 0.4rem;
+    }
+
+    .row-cell {
+        display: grid;
+        grid-template-columns: 3.6rem minmax(0, 1fr);
+        align-items: center;
+        gap: 0.35rem;
+        padding: 0;
+    }
+
+    .cell-label {
+        display: block;
+        font-size: 0.72rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+        color: var(--wa-color-neutral-35, #555);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .delete-btn {
+        align-self: flex-start;
+    }
+}
+
+@media (max-width: 560px) {
+    .table-header {
+        display: none;
+    }
+
+    .object-array-list {
+        gap: 0.5rem;
+    }
+
+    .object-row {
+        min-height: 0;
+        height: auto;
+        align-items: flex-start;
+        padding: 0.5rem;
+        gap: 0.25rem;
+        background-color: var(--wa-color-neutral-95, #f8f9fa);
+        border: 1px solid var(--wa-color-neutral-80, #e5e7eb);
+        content-visibility: visible;
+        contain-intrinsic-size: none;
+    }
+
+    .object-row.is-skeleton {
+        background-color: transparent;
+        border-style: dashed;
+    }
+
+    .drag-handle,
+    .drag-handle-spacer {
+        width: 1.25rem;
+    }
+
+    .drag-handle {
+        padding-top: 0.45rem;
+        justify-content: center;
+    }
+
+    .delete-btn,
+    .action-spacer {
+        width: 1.75rem;
+    }
+
+    .delete-btn::part(base) {
+        padding: 0 0.2rem;
+    }
+
+    .row-fields {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 0.4rem;
+    }
+
+    .row-cell {
+        display: grid;
+        grid-template-columns: 3.6rem minmax(0, 1fr);
+        align-items: center;
+        gap: 0.35rem;
+        padding: 0;
+    }
+
+    .cell-label {
+        display: block;
+        font-size: 0.72rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+        color: var(--wa-color-neutral-35, #555);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .delete-btn {
+        align-self: flex-start;
+    }
 }
 </style>

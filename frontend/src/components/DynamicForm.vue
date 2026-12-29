@@ -233,6 +233,11 @@ const getFieldStyle = (field) => {
     flex-direction: column;
     height: 100%;
 }
+.dynamic-form-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+}
 .error-messages {
     background-color: #fee;
     border: 1px solid #faa;

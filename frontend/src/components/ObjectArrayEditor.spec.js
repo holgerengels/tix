@@ -129,4 +129,40 @@ describe('ObjectArrayEditor.vue', () => {
             expect(stub.attributes('data-readonly')).toBe('true');
         });
     });
+
+    it('renders subfield labels inside row cells for responsive multi-line layout', () => {
+        const labeledField = {
+            ...field,
+            items: {
+                fields: [
+                    { name: 'name', label: 'Name', type: 'User' },
+                    { name: 'email', label: 'E-Mail', type: 'Email' },
+                    { name: 'status', label: 'Status', type: 'Select', default: 'eingeladen' }
+                ]
+            }
+        };
+        const wrapper = mount(ObjectArrayEditor, {
+            props: {
+                field: labeledField,
+                modelValue: [{ name: 'hengels', email: 'engels@valckenburgschule.de', status: 'eingeladen' }]
+            },
+            global: {
+                stubs: {
+                    draggable: {
+                        template: '<div class="draggable-stub"><slot name="item" v-for="(element, index) in list" :element="element" :index="index"></slot></div>',
+                        props: ['modelValue'],
+                        computed: {
+                            list() { return this.modelValue; }
+                        }
+                    },
+                    FormField: true,
+                    'wa-icon': true,
+                    'wa-button': true
+                }
+            }
+        });
+
+        const firstRowLabels = wrapper.findAll('.object-row:not(.is-skeleton) .cell-label').map(el => el.text());
+        expect(firstRowLabels).toEqual(['Name', 'E-Mail', 'Status']);
+    });
 });

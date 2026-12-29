@@ -81,7 +81,7 @@
                                     v-if="action.inline"
                                     :ticket="ticket"
                                     :action="action"
-                                    placement="left"
+                                    :placement="ui.isMobile ? 'top' : 'left'"
                                     @done="fetchTickets"
                                 />
                                 <wa-button 
@@ -403,28 +403,33 @@ watch(searchTerm, () => {
 }
 .header h2 {
     margin: 0;
+    white-space: nowrap;
 }
 .search-box {
     margin-left: auto;
     position: relative;
     display: flex;
     align-items: center;
+    min-width: 0;
 }
 .search-icon {
     position: absolute;
     left: 0.6rem;
-    font-size: 1rem;
+    font-size: 0.95rem;
     color: var(--wa-color-neutral-50);
     pointer-events: none;
 }
 .search-input {
-    padding: 0.4rem 2rem 0.4rem 2rem;
+    box-sizing: border-box;
+    font-family: inherit;
+    padding: 0.35rem 1.85rem 0.35rem 1.9rem;
     border: 1px solid var(--wa-color-neutral-80);
     border-radius: var(--wa-border-radius-medium);
     font-size: 0.9rem;
     outline: none;
-    width: 200px;
-    transition: border-color 0.2s, width 0.3s, box-shadow 0.2s;
+    width: 220px;
+    max-width: 100%;
+    transition: border-color 0.2s, width 0.25s, box-shadow 0.2s;
     background: white;
 }
 .search-input:focus {
@@ -679,11 +684,15 @@ watch(searchTerm, () => {
     white-space: normal;
 }
 
+/* Wrap long titles so the badges behind them stay visible */
 .is-mobile .ticket-table td.title-cell > span {
     display: block;
     max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
+}
+
+.is-mobile .ticket-table .badge-pill {
+    display: inline-block;
     white-space: nowrap;
 }
 
@@ -742,7 +751,27 @@ watch(searchTerm, () => {
     margin-top: 1rem;
     gap: 1.5rem;
 }
+.is-mobile .header {
+    flex-wrap: nowrap;
+}
 .is-mobile .header h2 {
-    font-size: 1.2rem;
+    font-size: clamp(0.95rem, 3.8vw, 1.15rem);
+    font-weight: 500;
+    flex-shrink: 0;
+}
+.is-mobile .search-box {
+    flex: 1 1 100px;
+    max-width: 175px;
+    min-width: 95px;
+}
+.is-mobile .search-input,
+.is-mobile .search-input:focus {
+    width: 100%;
+    font-size: 16px; /* iOS Safari zooms in on focus below 16px */
+    padding: 0.32rem 1.65rem 0.32rem 1.75rem;
+}
+.is-mobile .ticket-list-container {
+    margin: 0 0.75rem 0.75rem 0.75rem;
+    height: auto;
 }
 </style>

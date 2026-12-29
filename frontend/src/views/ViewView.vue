@@ -8,18 +8,20 @@
             <wa-icon name="arrow-left"></wa-icon>
         </wa-button>
         <h2>Ticket Details</h2>
-        <wa-button v-if="undoAction" variant="warning" size="small" appearance="filled" @click="executeUndo">
-             <wa-icon slot="start" name="arrow-counterclockwise"></wa-icon> Undo: {{ undoAction.action }}
-        </wa-button>
-        <wa-button v-if="canEdit" variant="neutral" size="small" appearance="filled" @click="editTicket">
-             <wa-icon slot="start" name="pencil"></wa-icon> Editieren
-        </wa-button>
-        <wa-button v-if="canDelete" variant="danger" size="small" appearance="filled" @click="deleteTicket">
-             <wa-icon slot="start" name="x-lg"></wa-icon> Löschen
-        </wa-button>
-        <wa-button v-if="ticket" variant="neutral" size="small" appearance="outlined" @click="showLogDrawer = true" style="margin-left: auto;">
-             <wa-icon slot="start" name="clock-history"></wa-icon> Protokoll
-        </wa-button>
+        <div class="header-actions">
+            <wa-button v-if="undoAction" variant="warning" size="small" appearance="filled" @click="executeUndo">
+                 <wa-icon slot="start" name="arrow-counterclockwise"></wa-icon> Undo: {{ undoAction.action }}
+            </wa-button>
+            <wa-button v-if="canEdit" variant="neutral" size="small" appearance="filled" @click="editTicket">
+                 <wa-icon slot="start" name="pencil"></wa-icon> Editieren
+            </wa-button>
+            <wa-button v-if="canDelete" variant="danger" size="small" appearance="filled" @click="deleteTicket">
+                 <wa-icon slot="start" name="x-lg"></wa-icon> Löschen
+            </wa-button>
+            <wa-button v-if="ticket" variant="neutral" size="small" appearance="outlined" @click="showLogDrawer = true">
+                 <wa-icon slot="start" name="clock-history"></wa-icon> Protokoll
+            </wa-button>
+        </div>
     </div>
 
     <div v-if="loading" class="loading">
@@ -31,15 +33,15 @@
     </div>
 
     <wa-card v-else-if="ticket" class="ticket-card" with-header with-footer with-footer-actions>
-        <div slot="header" style="display: flex; flex-direction: column; width: 100%; gap: 0.5rem;">
-            <div style="display: flex; justify-content: space-between; align-items: flex-start; width: 100%;">
-                <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 1ch;">
+        <div slot="header" class="card-header-content">
+            <div class="card-header-top">
+                <div class="card-title-group">
                     <wa-tag v-if="ticket.parentTicket" variant="brand" size="small" style="cursor: pointer;" @click="router.push(`/tickets/${encodeURIComponent(ticket.parentTicket)}/view`)">
                         ⮤ {{ ticket.parentTicket }}
                     </wa-tag>
                     
-                    <h3 style="margin: 0; display: inline-flex; align-items: center; gap: 1ch;">
-                        <span style="display: inline-flex; align-items: center; gap: 0.25rem;">
+                    <h3 class="card-title-heading">
+                        <span class="status-badge-wrap">
                             <wa-tag 
                                 id="status-badge"
                                 :variant="getStatusColor(ticket)" 
@@ -75,10 +77,10 @@
                                 </div>
                             </wa-popover>
                         </span>
-                        <span>{{ ticket.id }} {{ ticket.title }}</span>
+                        <span class="card-title-text">{{ ticket.id }} {{ ticket.title }}</span>
                         <wa-icon 
                             :name="isStarred ? 'star-fill' : 'star'" 
-                            :style="{ cursor: 'pointer', color: isStarred ? 'var(--wa-color-warning-50, #eab308)' : 'var(--wa-color-neutral-40, #9ca3af)', fontSize: '1.35rem', verticalAlign: 'middle', marginLeft: '0.25rem' }"
+                            :style="{ cursor: 'pointer', color: isStarred ? 'var(--wa-color-warning-50, #eab308)' : 'var(--wa-color-neutral-40, #9ca3af)', fontSize: '1.25rem', verticalAlign: 'middle', marginLeft: '0.35rem' }"
                             :title="isStarred ? 'Favorit entfernen' : 'Zu Favoriten hinzufügen'"
                             @click="toggleStar"
                         ></wa-icon>
@@ -92,7 +94,7 @@
                     <RelatedTicketTags :tickets="ticket.relatedTickets" />
                 </div>
 
-                <wa-dropdown v-if="allowedSubticketTypes.length > 0">
+                <wa-dropdown v-if="allowedSubticketTypes.length > 0" class="subticket-dropdown">
                     <wa-button slot="trigger" size="small" variant="neutral" appearance="outlined">
                         Subticket erstellen <wa-icon name="chevron-down" style="margin-left: 0.5rem;"></wa-icon>
                     </wa-button>
@@ -102,7 +104,7 @@
                 </wa-dropdown>
             </div>
             
-            <div style="display: flex; align-items: center; justify-content: space-between;">
+            <div class="card-header-meta">
                 <div><strong>{{ usersStore.getDisplayName(ticket.creator) }}</strong> {{ formatDate(ticket.created) }}</div>
             </div>
         </div>
@@ -426,12 +428,65 @@ onMounted(fetchData);
 .header {
     display: flex;
     align-items: center;
-    gap: 1rem;
+    flex-wrap: wrap;
+    gap: 0.75rem;
     flex-shrink: 0;
     margin: 1rem;
 }
 .header h2 {
     margin: 0;
+    white-space: nowrap;
+}
+.header-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-left: auto;
+}
+.card-header-content {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    gap: 0.5rem;
+}
+.card-header-top {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0.5rem 1rem;
+    width: 100%;
+}
+.card-title-group {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.4rem 1ch;
+    flex: 1 1 220px;
+    min-width: 0;
+}
+.card-title-heading {
+    margin: 0;
+    display: block;
+    line-height: 1.4;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.status-badge-wrap {
+    display: inline-flex;
+    align-items: center;
+    vertical-align: middle;
+    margin-right: 0.6ch;
+}
+.card-title-text {
+    vertical-align: middle;
+}
+.card-header-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.9rem;
 }
 .ticket-card {
     height: calc(100% - 70px);
@@ -457,20 +512,21 @@ onMounted(fetchData);
     min-height: 0;
 }
 .ticket-card::part(footer) {
+    flex-wrap: wrap;
     justify-content: end;
-    gap: 1rem;
+    gap: 0.5rem 0.75rem;
 }
 .dynamic-form {
     height: 100%;
     flex: 2;
-    min-width: 300px; 
+    min-width: 0; 
     overflow-y: auto;
     padding-right: 0.5rem;
 }
 .comments-sidebar {
     height: 100%;
     flex: 1;
-    min-width: 300px;
+    min-width: 0;
     border-left: 1px solid var(--wa-color-neutral-70);
     padding-left: 2rem;
     display: flex;
@@ -527,8 +583,10 @@ onMounted(fetchData);
 .is-mobile wa-card {
     border-radius: 0;
 }
-.is-mobile .header h2 {
-    font-size: 1.2rem;
+.is-mobile .header-actions {
+    margin-left: 0;
+    width: 100%;
+    gap: 0.35rem;
 }
 .is-narrow .ticket-card h3 {
     font-size: 1rem !important;
